@@ -1,14 +1,23 @@
-// Moderator menu fallback (Stage 3.7 phase B refactor).
+// Moderator menu fallback (Stage 3.7 daily posting — REVISED per review).
 // The devvit.json menu item "Create Rangefinder challenge post" (unchanged)
-// routes here; the handler now delegates to the SHARED idempotent
-// ensureDailyPostForUtcDay() — the exact function the scheduled task calls —
-// so a moderator action can never create a second post for a day that the
-// scheduler (or another moderator) already covered.
+// routes here; the handler delegates to the SHARED idempotent
+// ensureDailyPostForUtcDay() — the exact function the scheduled task calls.
+//
+// UNCERTAIN-DAY RECOVERY (no new menu items — two-click confirm on the same
+// item): when a previous run's outcome cannot be established ('uncertain'),
+// the FIRST click arms a 2-minute override and shows instructions; the SECOND
+// click (override armed) performs one final reconciliation attempt and, only
+// if that fails, clears the retained claim and creates a replacement AS AN
+// EXPLICIT HUMAN DECISION. Automatic duplicate creation never happens.
 import { Hono } from 'hono';
 import type { UiResponse } from '@devvit/web/shared';
 import { context } from '@devvit/web/server';
 import { utcDayKey } from '../../shared/dayKey';
-import { ensureDailyPostForUtcDay } from '../core/dailyPost';
+import {
+  armDailyPostOverride,
+  ensureDailyPostForUtcDay,
+  isDailyPostOverrideArmed,
+} from '../core/dailyPost';
 
 export const menu = new Hono();
 
@@ -29,7 +38,9 @@ menu.post('/post-create', async (c) => {
       const suffix =
         result.status === 'created'
           ? ''
-          : ' (already created — navigating to it)';
+          : result.message
+            ? ` (already created — navigating to it: ${result.message})`
+            : ' (already created — navigating to it)';
       return c.json<UiResponse>(
         {
           navigateTo: `https://reddit.com/r/${context.subredditName}/comments/${result.postId}`,
@@ -42,6 +53,39 @@ menu.post('/post-create', async (c) => {
       return c.json<UiResponse>(
         { showToast: 'Post creation is already in progress — open the post in a moment.' },
         200
+      );
+    }
+    if (result.status === 'uncertain') {
+      const armed = await isDailyPostOverrideArmed(utcDay);
+      if (!armed) {
+        await armDailyPostOverride(utcDay);
+        return c.json<UiResponse>(
+          {
+            showToast: `Creation outcome uncertain: ${result.message} (override armed for 2 minutes)`,
+          },
+          200
+        );
+      }
+      // Second click while armed: human-confirmed recovery.
+      const resolved = await ensureDailyPostForUtcDay(utcDay, {
+        reason: 'menu',
+        moderatorOverride: true,
+      });
+      if (resolved.postId) {
+        return c.json<UiResponse>(
+          {
+            navigateTo: `https://reddit.com/r/${context.subredditName}/comments/${resolved.postId}`,
+            showToast:
+              resolved.status === 'created'
+                ? `Replacement post for ${utcDay} created (moderator-confirmed)`
+                : `Existing post for ${utcDay} found — navigating to it`,
+          },
+          200
+        );
+      }
+      return c.json<UiResponse>(
+        { showToast: `Recovery did not complete: ${resolved.message ?? resolved.status}` },
+        400
       );
     }
     if (result.status === 'unreachable') {

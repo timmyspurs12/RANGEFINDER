@@ -655,12 +655,25 @@ The counter lives in Redis key `challenge:{challengeId}:scores`
   moderator menu (`/internal/menu/post-create` — the pre-existing
   "Create Rangefinder challenge post" item, unchanged in devvit.json), and
   the `on-app-install` trigger. One post maximum per installation and UTC
-  day via an atomic Redis `SET(NX)` claim key
-  `rf:dailypost:{subredditId}:{utcDay}` (TTL 48 h). The post's
-  `postData` carries ONLY `{challengeId, v}` — never the answer.
+  day via a phase-state-machine claim in Redis
+  (`rf:dailypost:{subredditId}:{utcDay}`, atomic `SET(NX)`, TTL 48 h):
+  `pre-submit` (claimed, nothing sent to Reddit) → `submitting` (written
+  immediately BEFORE the Reddit call; ambiguous forever if the run dies) →
+  `done` (postId persisted). The post's `postData` carries ONLY
+  `{challengeId, day, v}` — never the answer or anything answer-derived.
 - A repeat delivery, a second moderator click, or a moderator click DURING a
   scheduled run returns the existing post (the menu navigates to it with an
   "already created" toast); no duplicate is submitted.
+- **Ambiguous claims are never released automatically.** The ONLY state that
+  auto-releases is a stale (>15 min) `pre-submit` claim — the holder died
+  before any Reddit call, so no post can exist (confirmed pre-submission
+  failure). A `submitting` claim at ANY age is treated as "Reddit may have
+  accepted": the system reconciles (enumerates the installation's own
+  subreddit via `reddit.getNewPosts({subredditName})` — identity
+  `context.subredditName`, verified; a post whose postData matches BOTH the
+  UTC day and the challenge id is adopted) and, if reconciliation cannot
+  establish the outcome, RETAINS the claim and reports `uncertain`. No
+  automatic retry runs for that day.
 
 **Verifying the task is configured:**
 
@@ -682,27 +695,48 @@ The counter lives in Redis key `challenge:{challengeId}:scores`
   first returns "Rangefinder post for YYYY-MM-DD ready"; the second navigates
   to the SAME post with "already created — navigating to it". The log shows a
   single `created` outcome for the day.
+- Uncertain-day drill (safe, no Reddit side effects unless confirmed): if a
+  day ever reports `uncertain`, click the menu item ONCE — it arms the
+  override and shows instructions without creating anything. Only a second
+  click within 2 minutes (after visually verifying no post exists) can create
+  a replacement. To rehearse the full path, use the unit suite
+  (`dailyPost.test.ts`) rather than production data.
 - Menu clicks exercise the exact same `ensureDailyPostForUtcDay()` the cron
   uses; the cron delivery itself cannot be forced from a dev machine — its
   redelivery idempotence is covered by unit tests (`dailyPost.test.ts`) and
   confirmed by observing exactly one post per day over consecutive playtest
   days.
 
-**Failure behaviour:**
+**Failure behaviour, duplicate safety, and the trade-off (as implemented):**
 
-- Post creation fails (Reddit rejects/downtime): the claim key is RELEASED;
-  the next scheduled run or moderator click retries. Nothing is reported as
-  created when it was not.
-- Crash between Reddit accepting the post and persisting its id: the module
-  is **at-most-once, not exactly-once**. Recovery: orphan adoption (the app
-  account's recent posts are enumerated and a post carrying the day's
-  challenge id is adopted); if adoption is unavailable, a stale claim
-  (> 15 min) is released and a replacement post may duplicate the orphaned
-  one. This is cosmetic only — player scoring/stats are keyed by challenge,
-  not post — and is logged loudly, never hidden.
+- Post creation fails (Reddit throws/rejects): the claim is **retained**
+  (`submitting` — a throw does NOT prove Reddit did not accept), the day's
+  outcome is reconciled once, and the endpoint reports `uncertain`. Nothing
+  is reported as created when it was not, and no automatic retry runs.
+- Crash between Reddit accepting the post and persisting its id: the claim
+  stays `submitting`; the next call reconciles — if the day/challenge-matched
+  post is found it is **adopted** and the day self-heals to `exists`.
+- **At-most-once vs availability:** when reconciliation cannot establish
+  whether the post exists (enumeration unavailable/failed, or no match —
+  absence in a listing is not proof of non-existence), the uncertain claim is
+  RETAINED and the day is blocked for automatic creation until a moderator
+  resolves it or the day rolls over. We deliberately trade availability for
+  duplicate safety: a missing daily post is recoverable by a moderator in
+  seconds, while a duplicate post would split the day's community. Worst-case
+  duplicate impact is still bounded: player results, the daily stats ZSET,
+  and submission idempotency are keyed by `challenge:{id}` — NOT by post —
+  so they can never double-count across duplicate posts.
+- **Moderator recovery (two-click confirm, same menu item):** when the menu
+  reports `uncertain`, the FIRST click arms a 2-minute override and shows
+  instructions; the moderator verifies the subreddit has no post for that
+  date; the SECOND click performs one final reconciliation attempt and, only
+  if nothing is found, clears the retained claim and creates a replacement —
+  an explicit human decision, logged as `MODERATOR OVERRIDE`.
 - A recorded post that Reddit cannot serve (deleted): status `unreachable`;
   NO automatic recreation (avoids fighting moderator intent); the moderator
   menu reports the situation instead.
+- Unknown/mismatched or unparseable claim shapes are also retained as
+  uncertain (never silently cleared).
 
 ## E. Results record (fill in during/after the session)
 

@@ -35,12 +35,18 @@ scheduler.post('/daily-post', async (c) => {
 
   try {
     const result = await ensureDailyPostForUtcDay(utcDay, { reason: 'scheduler' });
-    console.log(
+    const logLine =
       `[rangefinder:dailypost] scheduler outcome for ${utcDay}: ${result.status}` +
-        (result.postId ? ` post=${result.postId}` : '') +
-        ` challenge=${result.challengeId}` +
-        (result.message ? ` (${result.message})` : '')
-    );
+      (result.postId ? ` post=${result.postId}` : '') +
+      ` challenge=${result.challengeId}` +
+      (result.message ? ` (${result.message})` : '');
+    if (result.status === 'uncertain') {
+      // Surface loudly: the day is blocked for automatic creation until a
+      // moderator performs the two-click recovery (see runbook §D3).
+      console.error(`[rangefinder:dailypost] UNCERTAIN DAY ${utcDay} — MODERATOR RECOVERY REQUIRED: ${logLine}`);
+    } else {
+      console.log(logLine);
+    }
     // TaskResponse is currently an empty object per the typings.
     return c.json({}, 200);
   } catch (error) {

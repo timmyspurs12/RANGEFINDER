@@ -23,6 +23,15 @@ triggers.post('/on-app-install', async (c) => {
         200
       );
     }
+    if (result.status === 'uncertain') {
+      return c.json<TriggerResponse>(
+        {
+          status: 'error',
+          message: `Install-day post outcome UNCERTAIN for ${utcDay} (${result.message}). Use the moderator menu item to recover — no automatic retry will run.`,
+        },
+        400
+      );
+    }
     return c.json<TriggerResponse>(
       {
         status: 'error',

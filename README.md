@@ -142,6 +142,23 @@ repo): `npx devvit upload`, then `npx devvit playtest <sub>`. The full
 step-by-step, the debug-log checklist, and the results record template are in
 [`docs/PLAYTEST-RUNBOOK.md`](./docs/PLAYTEST-RUNBOOK.md).
 
+### Daily posting: duplicate safety over availability
+
+Daily posts are created by one idempotent function shared by the 00:05 UTC
+cron, the moderator menu, and app install. A Redis claim tracks each day
+through `pre-submit` → `submitting` → `done`; once a Reddit submission has
+been *attempted*, the outcome is unknowable to any later run, so that state
+is **never released automatically** — the system reconciles against the
+installation's subreddit and adopts a matching post if one exists. When
+reconciliation cannot establish the outcome, the day reports `uncertain`,
+stays blocked for automatic creation, and a moderator resolves it with a
+two-click confirm on the existing menu item (final reconciliation, then —
+only if verified absent — a human-authorized replacement). This is
+deliberately **at-most-once, not exactly-once**: a rare missing daily post
+recoverable in seconds is preferred over any automatic duplicate. Even a
+duplicate post could not double-count anything: player results and daily
+stats are keyed by challenge, not by post.
+
 ### Daily challenges
 
 There is **no runtime scheduler**. Each challenge post embeds its own
