@@ -91,11 +91,19 @@ All green on the shipped commit; commands in [Development](#development).
 | UI, headless Chromium | splash CTA fully visible at 320/400/719×545/desktop; armed confirmation; caught + missed reveals settle on the **exact** server score (negatives included); share text spoiler-free; **reload-after-submit restores the result with a live countdown, never a fresh game**; **reduced-motion lands instantly with no shake** | measured pass |
 | Screenshots | 400px + desktop sets for splash, tutorial, measuring, armed, caught reveal, missed reveal, share sheet — committed under [`docs/screenshots/`](./screenshots) | committed |
 
-Honest scope note: the Redis semantics above are proven against faithful
-mocks and the official transactional harness, **not** against live production
-Redis; that proof happens in the real Reddit WebView during playtest (see
-[`docs/PLAYTEST-RUNBOOK.md`](./docs/PLAYTEST-RUNBOOK.md), including the
-`[rangefinder:stats]` log lines that make the daily ZSET writes visible).
+### Verification honesty (read before trusting any claim here)
+
+- The automated tests above exercise **in-memory mocks and the official
+  `@devvit/test` harness**. They prove the logic, not the platform: they do
+  **not** constitute proof of live Redis behaviour.
+- Live Redis verification is performed manually, following
+  [`docs/PLAYTEST-RUNBOOK.md`](./docs/PLAYTEST-RUNBOOK.md) — including the
+  `[rangefinder:stats]` log lines that make the daily ZSET writes visible and
+  the `[rangefinder:dailypost]` lines that make daily posting visible.
+- **Live Redis verification is pending maintainer confirmation until the
+  playtest has actually been completed.** Nothing in this README claims live
+  Redis has been verified, and no claim of live verification should be read
+  into any statement above.
 
 ## How to play
 

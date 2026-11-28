@@ -15,7 +15,7 @@
 // pinned to the exact year of the measurement.
 
 import { context } from '@devvit/web/server';
-import { formatQuantity } from '../shared/api';
+import { formatQuantity } from '../shared/api.ts';
 import type { ChallengePublic } from '../shared/api';
 
 export type ChallengeDef = {

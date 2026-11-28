@@ -37,5 +37,13 @@
   "scripts": {
     "dev": "vite build --watch",
     "build": "vite build"
+  },
+  "scheduler": {
+    "tasks": {
+      "daily-post": {
+        "endpoint": "/internal/scheduler/daily-post",
+        "cron": "5 0 * * *"
+      }
+    }
   }
 }
