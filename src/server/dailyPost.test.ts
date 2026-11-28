@@ -698,3 +698,144 @@ test('reconciliation matches BOTH day and challenge (ids recur across the 34-day
   assert.equal(result.status, 'uncertain'); // no day-matching post → retained
   assert.equal(result.postId, null);
 });
+
+// ================= audit fix: atomic refreshRetainedClaim ====================
+// The refresh used to be an ordinary SET with two unsafe paths: (1) restoring
+// a pre-reconciliation expectedRaw snapshot after another worker replaced the
+// claim during async reconciliation, and (2) a GET→SET TOCTOU window when no
+// snapshot was provided. Both tests are deterministic — swaps happen inside
+// instrumented mock hooks (reconciliation callback / counted GET), no sleeps.
+
+test('REFRESH FENCE A: claim replaced during reconciliation → stale expectedRaw never restored, no duplicate', async () => {
+  const redisMock = new MockRedis();
+  const reddit = new MockReddit();
+  const deps = mkDeps(reddit, redisMock);
+  const key = dailyPostClaimKey(NS, DAY0);
+
+  // Worker A's OLD stale submitting claim (the uncertain-day scenario).
+  const rawA = JSON.stringify({
+    phase: 'submitting',
+    challengeId: CH0,
+    day: DAY0,
+    postId: null,
+    at: NOW - DAILY_POST_STALE_MS - 1000,
+    owner: 'worker-A',
+  });
+  await redisMock.strings.set(key, rawA);
+
+  // Worker B's claim, installed DURING Reddit reconciliation (the reconciliation
+  // is asynchronous — B wins the day while A's outcome is being checked).
+  const rawB = JSON.stringify({
+    phase: 'submitting',
+    challengeId: CH0,
+    day: DAY0,
+    postId: null,
+    at: NOW - 1000, // newer
+    owner: 'worker-B',
+  });
+
+  // Instrument: reconciliation swaps the claim and finds no matching post.
+  let setsAfterSwap = 0;
+  const originalSet = redisMock.set.bind(redisMock);
+  reddit.getNewPosts = (_opts: {
+    subredditName?: string;
+    limit?: number;
+    pageSize?: number;
+  }) => ({
+    all: async () => {
+      await redisMock.strings.set(key, rawB); // B replaces the claim NOW
+      // count ordinary SETs attempted after the swap (fallback detector)
+      (redisMock as unknown as { set: typeof redisMock.set }).set = async (
+        k: string,
+        v: string,
+        options?: { nx?: boolean; expiration?: Date }
+      ) => {
+        if (k === key) setsAfterSwap++;
+        return originalSet(k, v, options);
+      };
+      return []; // reconciliation finds nothing
+    },
+  });
+
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps, reason: 'scheduler' });
+
+  // Uncertain outcome — and B's EXACT claim value stands untouched.
+  assert.equal(result.status, 'uncertain');
+  assert.equal(await redisMock.get(key), rawB, 'worker B’s exact claim must be preserved');
+  assert.equal(setsAfterSwap, 0, 'no ordinary SET may run after the swap (no stale-snapshot restore)');
+  assert.equal(redisMock.expiries.get(key), undefined, 'no TTL write touched B’s claim');
+  assert.equal(reddit.submits.length, 0, 'no replacement post was submitted');
+});
+
+test('REFRESH FENCE B: WATCH/EXEC abort in the no-snapshot failure path — no fallback SET, no recreation', async () => {
+  const redisMock = new MockRedis();
+  const reddit = new MockReddit();
+  // submitCustomPost throws → exercises refreshRetainedClaim WITHOUT expectedRaw.
+  reddit.submitCustomPost = async () => {
+    throw new Error('simulated submit failure');
+  };
+  const deps = mkDeps(reddit, redisMock);
+  const key = dailyPostClaimKey(NS, DAY0);
+
+  // The caller's own submitting claim (written by this execution before the
+  // simulated failure). Its owner token is an internally generated UUID — the
+  // hook identifies it by phase, which is unambiguous in this flow.
+  let rawC = '';
+  // Worker B's claim, swapped in AFTER the refresh's WATCH-time read and
+  // BEFORE EXEC — the exact WATCH/EXEC race window.
+  const rawB = JSON.stringify({
+    phase: 'submitting',
+    challengeId: CH0,
+    day: DAY0,
+    postId: null,
+    at: NOW - 500,
+    owner: 'worker-B',
+  });
+
+  // Count plain-client GETs of the claim key. The refresh's read is the third
+  // (1: initial loop read — missing; 2: fence read for the pre-submit→submitting
+  // transition; 3: the refresh's read after WATCH). On GET 3, return the
+  // caller's claim but swap the STORED value to B's immediately after the read.
+  let gets = 0;
+  let setsAfterSwap = 0;
+  let expiryBeforeSwap: number | undefined;
+  const originalGet = redisMock.get.bind(redisMock);
+  const originalSet = redisMock.set.bind(redisMock);
+  (redisMock as unknown as { get: typeof redisMock.get }).get = async (k: string) => {
+    const v = await originalGet(k);
+    if (k === key) {
+      gets++;
+      if (gets === 3 && v && v.includes('"submitting"')) {
+        rawC = v;
+        // swap AFTER the read, BEFORE MULTI/EXEC (deterministic hook)
+        redisMock.strings.set(key, rawB);
+        expiryBeforeSwap = redisMock.expiries.get(key); // caller's own earlier write
+        (redisMock as unknown as { set: typeof redisMock.set }).set = async (
+          sk: string,
+          sv: string,
+          options?: { nx?: boolean; expiration?: Date }
+        ) => {
+          if (sk === key) setsAfterSwap++;
+          return originalSet(sk, sv, options);
+        };
+      }
+    }
+    return v;
+  };
+
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps, reason: 'scheduler' });
+
+  // The refresh's EXEC must have aborted (stored ≠ WATCH snapshot) with NO
+  // ordinary-SET fallback: B's exact claim remains, no TTL write touched it.
+  assert.equal(gets >= 3, true, 'hook must have fired on the refresh’s read');
+  assert.ok(rawC.length > 0);
+  assert.equal(await redisMock.get(key), rawB, 'worker B’s exact claim must be preserved');
+  assert.equal(setsAfterSwap, 0, 'no fallback ordinary SET after the WATCH abort');
+  assert.equal(
+    redisMock.expiries.get(key),
+    expiryBeforeSwap,
+    'no TTL write after the swap (the refresh never re-armed B’s claim)'
+  );
+  assert.equal(result.status, 'uncertain');
+  assert.equal(reddit.submits.length, 0, 'no replacement post was submitted');
+});

@@ -18,7 +18,9 @@
 // Every execution generates a unique owner token (crypto.randomUUID()). The
 // token is stored in the claim at claim time, and EVERY subsequent write to
 // the claim — the pre-submit→submitting transition, completion (→done),
-// adoption writes, uncertain-state TTL renewal, stale-claim release, and the
+// adoption writes, uncertain-state TTL renewal (which additionally requires
+// the pre-reconciliation raw snapshot to match exactly when one was
+// captured), stale-claim release, and the
 // moderator override clear — is executed as a WATCH/MULTI/EXEC transaction
 // that re-reads the claim and verifies the OBSERVED owner token and phase
 // still match before writing (guarded compare-and-set). Fence verification
@@ -725,10 +727,32 @@ async function reconcileDay(
 }
 
 /**
- * Re-arm the TTL on a retained uncertain claim — FENCED: only if the claim
- * still shows the expected owner token and 'submitting' phase (never clobbers
- * a claim that was adopted/resolved meanwhile). Pass `expectedRaw` to write
- * the exact observed value back (legacy claims keep their shape).
+ * Re-arm the TTL on a retained uncertain claim — an ATOMIC WATCH/MULTI/EXEC
+ * compare-and-set. (Audit fix: this previously used an ordinary SET, which
+ * had two unsafe paths — restoring a pre-reconciliation `expectedRaw` snapshot
+ * after another worker replaced the claim during the async reconciliation,
+ * and a GET→SET TOCTOU window in the no-snapshot creation-failure path.)
+ *
+ * Sequence (all-or-nothing; NO ordinary-SET fallback anywhere):
+ *   1. WATCH the claim key.
+ *   2. Read the current value through the PLAIN client (store-verified
+ *      pattern: the SDK rejects pre-multi reads on the transaction client).
+ *   3. Key missing → nothing to refresh; return without writing.
+ *   4. When `expectedRaw` is provided, the current raw value must equal it
+ *      EXACTLY — a stale snapshot is never restored over a newer claim.
+ *   5. Parse the current value: require phase === 'submitting' AND
+ *      owner === expectedOwner — a resolved/adopted/foreign claim is never
+ *      clobbered.
+ *   6. MULTI, then SET the SAME current raw value with expiration
+ *      now + DAILY_POST_CLAIM_TTL_SECONDS (byte-identical write: legacy
+ *      claims keep their shape; only the TTL changes).
+ *   7. EXEC.
+ *   8. null | undefined | non-array | empty EXEC result = aborted WATCH —
+ *      the claim changed between WATCH and EXEC; return without writing.
+ *   9. Mismatch paths and teardown use best-effort UNWATCH; the whole body
+ *      stays inside the existing best-effort try/catch — a refresh failure
+ *      must never overwrite a claim (worst case: retention is simply not
+ *      extended, and the 48h TTL still bounds it).
  */
 async function refreshRetainedClaim(
   deps: DailyPostDeps,
@@ -739,17 +763,51 @@ async function refreshRetainedClaim(
   expectedRaw?: string
 ): Promise<void> {
   try {
-    const raw = expectedRaw ?? (await deps.redis.get(key));
-    if (!raw) return; // gone (TTL) — nothing to refresh
+    const tx = await deps.redis.watch(key);
+    // Plain-client read between WATCH and MULTI (verified dailyPost/store
+    // pattern; also the value EXEC's snapshot check is measured against).
+    const raw = await deps.redis.get(key);
+    if (raw === undefined || raw.length === 0) {
+      await tx.unwatch().catch(() => undefined); // best-effort teardown
+      return; // gone (TTL) — nothing to refresh
+    }
+    if (expectedRaw !== undefined && raw !== expectedRaw) {
+      // The claim was replaced (e.g. during the async reconciliation that
+      // produced this uncertain outcome) — never restore the stale snapshot.
+      await tx.unwatch().catch(() => undefined);
+      return;
+    }
     const claim = parseClaim(raw, utcDay);
     if (!claim || claim.phase !== 'submitting' || claim.owner !== expectedOwner) {
-      return; // resolved or changed — do not clobber
+      // Resolved (done/unreachable), adopted, or a foreign owner's claim —
+      // do not clobber.
+      await tx.unwatch().catch(() => undefined);
+      return;
     }
-    await deps.redis.set(key, raw, {
+    await tx.multi();
+    await tx.set(key, raw, {
       expiration: new Date(now + DAILY_POST_CLAIM_TTL_SECONDS * 1000),
     });
+    let execResult: unknown;
+    try {
+      execResult = await tx.exec();
+    } catch {
+      execResult = null; // SDK may surface abort as a rejection — treat as abort
+    }
+    if (
+      execResult === null ||
+      execResult === undefined ||
+      !Array.isArray(execResult) ||
+      execResult.length === 0
+    ) {
+      // WATCH abort: the claim changed between WATCH and EXEC. No fallback
+      // write of any kind — the current claim stands untouched.
+      return;
+    }
+    // Committed: the same raw value now carries the refreshed TTL.
   } catch {
-    // Refresh is best-effort; the 48h TTL still bounds retention.
+    // Refresh is best-effort (unchanged behaviour): a failure here never
+    // overwrites a claim; the 48h TTL still bounds retention.
   }
 }
 
