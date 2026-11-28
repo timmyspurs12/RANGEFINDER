@@ -146,18 +146,28 @@ step-by-step, the debug-log checklist, and the results record template are in
 
 Daily posts are created by one idempotent function shared by the 00:05 UTC
 cron, the moderator menu, and app install. A Redis claim tracks each day
-through `pre-submit` → `submitting` → `done`; once a Reddit submission has
-been *attempted*, the outcome is unknowable to any later run, so that state
-is **never released automatically** — the system reconciles against the
-installation's subreddit and adopts a matching post if one exists. When
-reconciliation cannot establish the outcome, the day reports `uncertain`,
-stays blocked for automatic creation, and a moderator resolves it with a
-two-click confirm on the existing menu item (final reconciliation, then —
-only if verified absent — a human-authorized replacement). This is
-deliberately **at-most-once, not exactly-once**: a rare missing daily post
-recoverable in seconds is preferred over any automatic duplicate. Even a
-duplicate post could not double-count anything: player results and daily
-stats are keyed by challenge, not by post.
+through `pre-submit` → `submitting` → `done`, and **every execution carries a
+unique owner token**: each claim transition is a WATCH/MULTI/EXEC transaction
+that re-verifies the token before writing (the same mechanism the
+player-result store uses), so a paused or crashed worker can never overwrite
+or release another worker's claim. Once a Reddit submission has been
+*attempted*, the outcome is unknowable to any later run, so that state is
+**never released automatically** — the system reconciles against the
+installation's subreddit (newest-50 listing; a post missing from that limited
+window is never treated as proof of non-existence) and adopts a matching post
+if one exists. When reconciliation cannot establish the outcome, the day
+reports `uncertain`, stays blocked for automatic creation, and a moderator
+resolves it with a two-click confirm on the existing menu item (final
+reconciliation, then — only if verified absent — a human-authorized
+replacement). **That override carries a stated risk: if the original Reddit
+request was accepted later, the replacement can duplicate it** — the
+moderator sees this warning before the second click. This is deliberately
+**at-most-once, not exactly-once**: a rare missing daily post recoverable in
+seconds is preferred over any automatic duplicate. Even a duplicate post
+could not double-count anything: player results and daily stats are keyed by
+challenge, not by post. Claim records live 48 hours — strictly longer than
+any window in which a route (all of which derive the day from the server
+clock) can target that day — so record expiry can never produce a duplicate.
 
 ### Daily challenges
 

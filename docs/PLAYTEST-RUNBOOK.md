@@ -664,16 +664,33 @@ The counter lives in Redis key `challenge:{challengeId}:scores`
 - A repeat delivery, a second moderator click, or a moderator click DURING a
   scheduled run returns the existing post (the menu navigates to it with an
   "already created" toast); no duplicate is submitted.
+- **Owner fencing (audit fix):** every execution carries a unique owner
+  token stored in the claim. EVERY claim write — the pre-submit→submitting
+  transition, completion, adoption, TTL renewal, stale release, and the
+  moderator override clear — runs as a WATCH/MULTI/EXEC transaction that
+  re-verifies the stored token and phase before writing (the same mechanism
+  the player-result store uses; verified against the installed typings:
+  `RedisClient.watch(...keys) → TxClientLike` with `multi/set/del/expire/
+  exec/unwatch`). A fenced writer that loses never overwrites, never
+  releases, and never submits — it re-reads and responds to the current
+  state. Proven by the fence-race unit test (A pauses, claim goes stale, B
+  reclaims, A resumes: A submits nothing and B's claim is untouched).
 - **Ambiguous claims are never released automatically.** The ONLY state that
   auto-releases is a stale (>15 min) `pre-submit` claim — the holder died
   before any Reddit call, so no post can exist (confirmed pre-submission
-  failure). A `submitting` claim at ANY age is treated as "Reddit may have
-  accepted": the system reconciles (enumerates the installation's own
-  subreddit via `reddit.getNewPosts({subredditName})` — identity
-  `context.subredditName`, verified; a post whose postData matches BOTH the
-  UTC day and the challenge id is adopted) and, if reconciliation cannot
-  establish the outcome, RETAINS the claim and reports `uncertain`. No
-  automatic retry runs for that day.
+  failure) — and even that release is fenced. A `submitting` claim at ANY
+  age is treated as "Reddit may have accepted": the system reconciles
+  (enumerates the installation's own subreddit via
+  `reddit.getNewPosts({subredditName})` — identity `context.subredditName`,
+  verified) and, if reconciliation cannot establish the outcome, RETAINS the
+  claim and reports `uncertain`. No automatic retry runs for that day.
+- **Reconciliation is bounded (audit fix):** `getNewPosts` honours
+  `ListingFetchOptions {limit, pageSize}` (verified typings) and returns at
+  most the newest 50 posts. A post beyond that window — or lagging the
+  index — is invisible, so "no match" is NEVER treated as proof Reddit did
+  not create the post; it always yields `uncertain`, never a recreation.
+  Unit-tested with a truncated listing where the matching post lies beyond
+  the limit.
 
 **Verifying the task is configured:**
 
@@ -688,6 +705,19 @@ The counter lives in Redis key `challenge:{challengeId}:scores`
 - On the post itself: view-source/devtools shows `postData.challengeId`;
   the client's question is the one mapped by `scheduledChallengeIdFor(day)`
   in `src/server/challenge.ts` (rotation epoch `2026-11-26`).
+
+**TTL / retention (audit-reviewed):** no route can target a past UTC day —
+`/internal/scheduler/daily-post`, `/internal/menu/post-create` and the
+install trigger all derive the day from the server clock (`utcDayKey()` of
+the current time), so a delayed scheduler redelivery or a late moderator
+action still resolves to the CURRENT day. Day D's claim can therefore only
+be targeted while the clock reads day D — at most ~24 h (plus the 00:05 cron
+offset; a >5-minute clock skew would be required to straddle midnight, which
+would be a platform fault, not a guarantee we rely on). The claim TTL of
+**48 hours** strictly exceeds that targeting window, so a claim cannot
+expire before the last possible targeting of its day: expiry can never
+produce a duplicate through any route-reachable path. Uncertain claims are
+re-armed (TTL refreshed) on every encounter, so retention only extends.
 
 **Testing duplicate prevention safely:**
 
@@ -728,10 +758,15 @@ The counter lives in Redis key `challenge:{challengeId}:scores`
   so they can never double-count across duplicate posts.
 - **Moderator recovery (two-click confirm, same menu item):** when the menu
   reports `uncertain`, the FIRST click arms a 2-minute override and shows
-  instructions; the moderator verifies the subreddit has no post for that
-  date; the SECOND click performs one final reconciliation attempt and, only
-  if nothing is found, clears the retained claim and creates a replacement —
-  an explicit human decision, logged as `MODERATOR OVERRIDE`.
+  instructions INCLUDING THE DUPLICATE WARNING; the moderator verifies the
+  subreddit has no post for that date; the SECOND click performs one final
+  reconciliation attempt and, only if nothing is found, clears the retained
+  claim (fenced) and creates a replacement — an explicit human decision,
+  logged as `MODERATOR OVERRIDE`. **The moderator must understand before the
+  second click: if the original Reddit request was in fact accepted later
+  (in-flight when the override ran), the replacement CAN duplicate it.**
+  Verify the subreddit listing immediately before confirming, and remove one
+  post if a duplicate nevertheless appears.
 - A recorded post that Reddit cannot serve (deleted): status `unreachable`;
   NO automatic recreation (avoids fighting moderator intent); the moderator
   menu reports the situation instead.

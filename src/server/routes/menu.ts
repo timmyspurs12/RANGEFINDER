@@ -59,9 +59,17 @@ menu.post('/post-create', async (c) => {
       const armed = await isDailyPostOverrideArmed(utcDay);
       if (!armed) {
         await armDailyPostOverride(utcDay);
+        // The moderator MUST see the duplicate warning BEFORE the second
+        // click (review directive 3): overriding an ambiguous IN-FLIGHT
+        // submission can still create a duplicate if the original Reddit
+        // request is accepted later.
         return c.json<UiResponse>(
           {
-            showToast: `Creation outcome uncertain: ${result.message} (override armed for 2 minutes)`,
+            showToast:
+              `Outcome uncertain — a previous run may or may not have created today's post. ` +
+              `VERIFY r/${context.subredditName} has no Rangefinder post for ${utcDay}. ` +
+              `Tap again within 2 minutes to confirm a replacement. ` +
+              `WARNING: if the original request was accepted later, the replacement CAN duplicate it.`,
           },
           200
         );
@@ -77,7 +85,7 @@ menu.post('/post-create', async (c) => {
             navigateTo: `https://reddit.com/r/${context.subredditName}/comments/${resolved.postId}`,
             showToast:
               resolved.status === 'created'
-                ? `Replacement post for ${utcDay} created (moderator-confirmed)`
+                ? `Replacement post for ${utcDay} created (moderator-confirmed — if the original appears later, remove one)`
                 : `Existing post for ${utcDay} found — navigating to it`,
           },
           200

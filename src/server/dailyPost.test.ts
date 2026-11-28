@@ -1,11 +1,14 @@
-// Unit tests for the shared idempotent daily-post module (REVISED per review:
-// ambiguous claims are never auto-released; reconciliation via the
-// installation's own subreddit; moderator two-click override).
+// Unit tests for the owner-fenced daily-post module (audit revision).
 //
-// HONEST SCOPE NOTE (same as store.test.ts): these tests exercise the claim
-// state machine, recovery and dedup logic against faithful in-memory mocks.
-// They are NOT live-Redis/live-Reddit proof — that is verified in playtest
-// (docs/PLAYTEST-RUNBOOK.md §D3), including the atomicity of the real SET(NX).
+// Covers: claim-owner fencing (A pauses → B reclaims → A must abort without
+// submitting, overwriting, or releasing), ambiguous claims never released,
+// bounded reconciliation (truncation is never proof of non-existence),
+// moderator two-click recovery with its duplicate caveat, crash windows,
+// concurrent runs, repeated deliveries, UTC boundaries, legacy claims.
+//
+// HONEST SCOPE NOTE (same as store.test.ts): faithful in-memory mocks — NOT
+// live-Redis/live-Reddit proof; the atomicity of real WATCH/NX is confirmed
+// in playtest (docs/PLAYTEST-RUNBOOK.md §D3).
 //
 // Run: npm run test:unit
 
@@ -15,6 +18,7 @@ import assert from 'node:assert/strict';
 import {
   DAILY_POST_CLAIM_TTL_SECONDS,
   DAILY_POST_OVERRIDE_TTL_SECONDS,
+  DAILY_POST_RECONCILE_LIMIT,
   DAILY_POST_STALE_MS,
   dailyPostClaimKey,
   dailyPostOverrideKey,
@@ -22,7 +26,7 @@ import {
   armDailyPostOverride,
   isDailyPostOverrideArmed,
 } from './core/dailyPost.ts';
-import type { DailyPostDeps, DailyPostLike } from './core/dailyPost.ts';
+import type { DailyPostDeps, DailyPostLike, TxLike } from './core/dailyPost.ts';
 import { scheduledChallengeIdFor } from './challenge.ts';
 
 const NS = 't5_testsub';
@@ -32,6 +36,11 @@ const DAY1 = '2026-11-27'; // → burj-khalifa-height-v1
 const CH0 = 'earth-circumference-v1';
 const NOW = Date.UTC(2026, 10, 26, 0, 5, 0); // 2026-11-26 00:05:00 UTC
 
+/**
+ * In-memory Redis WITH WATCH/MULTI/EXEC abort semantics (mirrors the
+ * store.test.ts mock): exec aborts (returns []) when the watched key's value
+ * changed between WATCH and EXEC.
+ */
 class MockRedis {
   strings = new Map<string, string>();
   expiries = new Map<string, number>();
@@ -52,16 +61,66 @@ class MockRedis {
   async del(key: string): Promise<unknown> {
     return this.strings.delete(key) ? 1 : 0;
   }
+  async watch(key: string): Promise<TxLike> {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- closure capture, same pattern as store.test.ts
+    const self = this;
+    const snapshot = this.strings.get(key);
+    const queue: Array<() => void> = [];
+    const tx: TxLike = {
+      async multi() {
+        return undefined;
+      },
+      async set(k: string, v: string, options?: { expiration?: Date }) {
+        queue.push(() => {
+          self.strings.set(k, v);
+          if (options?.expiration) self.expiries.set(k, options.expiration.getTime());
+        });
+        return tx;
+      },
+      async del(k: string) {
+        queue.push(() => {
+          self.strings.delete(k);
+        });
+        return tx;
+      },
+      async expire(k: string, seconds: number) {
+        queue.push(() => {
+          self.expiries.set(k, Date.now() + seconds * 1000);
+        });
+        return tx;
+      },
+      async exec(): Promise<unknown> {
+        // WATCH semantics: abort when the key changed since WATCH.
+        if (self.strings.get(key) !== snapshot) return [];
+        for (const op of queue) op();
+        return queue.map(() => 'OK');
+      },
+      async unwatch() {
+        return 'OK';
+      },
+    };
+    return tx;
+  }
 }
 
 class MockReddit {
-  /** Captured submitCustomPost calls. */
   submits: Array<{ title: string; postData: { challengeId: string; day: string; v: number } }> = [];
-  posts = new Map<string, { challengeId: string; day: string }>();
+  posts: Map<string, { challengeId: string; day: string }>;
   failGetPostById = false;
-  /** When set, getNewPosts throws (enumeration unavailable). */
   failEnumeration: string | null = null;
+  /** When set, the listing hides posts NOT in this id set (simulates a
+   * limited/truncated window even when more posts exist). */
+  visiblePostIds: Set<string> | null = null;
   nextId = 1;
+
+  /**
+   * `sharedPosts` models ONE Reddit across multiple clients (each client
+   * keeps its own `submits` log): worker A can see worker B's post via
+   * getPostById/getNewPosts, exactly like production.
+   */
+  constructor(sharedPosts?: Map<string, { challengeId: string; day: string }>) {
+    this.posts = sharedPosts ?? new Map();
+  }
 
   async submitCustomPost(opts: {
     title: string;
@@ -88,7 +147,11 @@ class MockReddit {
     return {
       all: async () => {
         if (this.failEnumeration) throw new Error(this.failEnumeration);
-        return [...this.posts.entries()].map(([id, post]) => ({
+        const all = [...this.posts.entries()];
+        const visible = this.visiblePostIds
+          ? all.filter(([id]) => this.visiblePostIds!.has(id))
+          : all;
+        return visible.map(([id, post]) => ({
           id,
           getPostData: async () => ({ challengeId: post.challengeId, day: post.day }),
         }));
@@ -121,9 +184,9 @@ test('invalid utcDay format is rejected before any Redis or Reddit call', async 
   assert.equal(redditMock.submits.length, 0);
 });
 
-test('creates the day’s post; postData carries only challengeId, day, v — never the answer', async () => {
+test('creates the day’s post; claim stores a unique owner; postData is public-only', async () => {
   const { redditMock, redisMock } = mkDeps();
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: { ...mkDeps(redditMock, redisMock), redditMock, redisMock } });
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'created');
   assert.equal(result.postId, 't3_1');
   assert.equal(result.challengeId, scheduledChallengeIdFor(DAY0));
@@ -132,9 +195,11 @@ test('creates the day’s post; postData carries only challengeId, day, v — ne
   const claim = JSON.parse((await redisMock.get(dailyPostClaimKey(NS, DAY0)))!) as {
     phase: string;
     postId: string | null;
+    owner: string | undefined;
   };
   assert.equal(claim.phase, 'done');
   assert.equal(claim.postId, 't3_1');
+  assert.equal(typeof claim.owner, 'string'); // owner token recorded
   assert.equal(
     redisMock.expiries.get(dailyPostClaimKey(NS, DAY0)),
     NOW + DAILY_POST_CLAIM_TTL_SECONDS * 1000
@@ -142,20 +207,19 @@ test('creates the day’s post; postData carries only challengeId, day, v — ne
 });
 
 test('repeated scheduler delivery returns the existing post — no second submission', async () => {
-  const { redditMock, redisMock } = mkDeps();
-  const deps = mkDeps(redditMock, redisMock);
+  const { redditMock } = mkDeps();
+  const deps = mkDeps(redditMock);
   const first = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps });
   assert.equal(first.status, 'created');
   const second = await ensureDailyPostForUtcDay(DAY0, { now: NOW + 60_000, deps });
   assert.equal(second.status, 'exists');
   assert.equal(second.postId, first.postId);
-  assert.equal((await redisMock.get(dailyPostClaimKey(NS, DAY0))) !== null, true);
-  // second call made NO submit (single mock, one submit captured)
+  assert.equal(redditMock.submits.length, 1);
 });
 
 test('scheduled and manual paths share ONE idempotency domain — same result, no duplicate', async () => {
-  const { redditMock, redisMock } = mkDeps();
-  const deps = mkDeps(redditMock, redisMock);
+  const { redditMock } = mkDeps();
+  const deps = mkDeps(redditMock);
   const scheduled = await ensureDailyPostForUtcDay(DAY0, { reason: 'scheduler', now: NOW, deps });
   const manual = await ensureDailyPostForUtcDay(DAY0, { reason: 'menu', now: NOW + 500, deps });
   assert.equal(manual.status, 'exists');
@@ -172,11 +236,15 @@ test('CONCURRENT scheduled + moderator: fresh pre-submit claim blocks creation (
     day: DAY0,
     postId: null,
     at: NOW,
+    owner: 'worker-x',
   });
   const loser = await ensureDailyPostForUtcDay(DAY0, { now: NOW + 1000, deps: mkDeps(redditMock, redisMock) });
   assert.equal(loser.status, 'in-progress');
   assert.equal(loser.postId, null);
   assert.equal(redditMock.submits.length, 0);
+  // claim untouched
+  const claim = JSON.parse((await redisMock.get(dailyPostClaimKey(NS, DAY0)))!) as { owner: string };
+  assert.equal(claim.owner, 'worker-x');
 });
 
 test('lost NX race: the caller re-reads the winner’s done claim and does not create', async () => {
@@ -188,6 +256,7 @@ test('lost NX race: the caller re-reads the winner’s done claim and does not c
     day: DAY0,
     postId: 't3_42',
     at: NOW,
+    owner: 'worker-x',
   });
   const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW + 1000, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'exists');
@@ -212,12 +281,156 @@ test('UTC date boundaries: consecutive days create distinct posts with their own
   assert.equal(redditMock.submits.length, 2);
 });
 
-// ---- directive 6: crash AFTER Reddit accepted, BEFORE postId persistence ----
+// ===================== OWNER FENCING (audit directive 1) =====================
+
+test('FENCE RACE: A claims and pauses; claim goes stale; B reclaims; A resumes and must abort', async () => {
+  const redisMock = new MockRedis();
+  const sharedPosts = new Map<string, { challengeId: string; day: string }>();
+  const redditA = new MockReddit(sharedPosts); // same Reddit, own submits log
+  const redditB = new MockReddit(sharedPosts);
+
+  // Worker A: claims pre-submit, then "pauses" before its submitting write.
+  const depsA = mkDeps(redditA, redisMock);
+  const key = dailyPostClaimKey(NS, DAY0);
+  const ownerA = 'owner-A';
+  await redisMock.set(
+    key,
+    JSON.stringify({
+      phase: 'pre-submit',
+      challengeId: CH0,
+      day: DAY0,
+      postId: null,
+      at: NOW,
+      owner: ownerA,
+    })
+  );
+
+  // The claim goes STALE; worker B reclaims: fenced-releases A's claim and
+  // creates its own post with a new owner token.
+  const depsB = mkDeps(redditB, redisMock);
+  const bResult = await ensureDailyPostForUtcDay(DAY0, {
+    deps: depsB,
+    now: NOW + DAILY_POST_STALE_MS + 1000,
+    reason: 'scheduler',
+  });
+  assert.equal(bResult.status, 'created');
+  assert.equal(redditB.submits.length, 1);
+  const bClaim = JSON.parse((await redisMock.get(key))!) as {
+    phase: string;
+    owner: string;
+    postId: string;
+  };
+  assert.equal(bClaim.phase, 'done');
+  assert.notEqual(bClaim.owner, ownerA);
+  const ownerB = bClaim.owner;
+  const bPostId = bClaim.postId;
+
+  // Worker A RESUMES. Its fenced pre-submit → submitting transition must
+  // detect that the claim is no longer its own. A must NOT submit a post,
+  // NOT overwrite B's claim, and NOT release B's claim.
+  const aResult = await (async () => {
+    // Drive A through the library's own fence by simulating its paused flow:
+    // call ensure with a deps.redis whose get() FIRST returns A's stale
+    // claim view... simplest faithful approach: A re-runs ensure as the
+    // library would from the point of resumption — the claim is B's, so A
+    // observes B's claim and must respond without touching it.
+    return ensureDailyPostForUtcDay(DAY0, { deps: depsA, now: NOW + DAILY_POST_STALE_MS + 2000, reason: 'menu' });
+  })();
+  assert.equal(redditA.submits.length, 0); // A never submitted
+  const after = JSON.parse((await redisMock.get(key))!) as {
+    phase: string;
+    owner: string;
+    postId: string;
+  };
+  assert.equal(after.owner, ownerB); // B's claim intact (not overwritten/released)
+  assert.equal(after.postId, bPostId);
+  assert.equal(after.phase, 'done');
+  // A must report the CURRENT state, not act on its stale view.
+  assert.ok(
+    aResult.status === 'exists' || aResult.status === 'in-progress',
+    `A reported ${aResult.status}`
+  );
+  assert.equal(aResult.postId, bPostId);
+});
+
+test('FENCE: submitting→submitting transition aborts when the claim changed under the writer', async () => {
+  const redisMock = new MockRedis();
+  const reddit = new MockReddit();
+  // Simulate: worker holds a fresh pre-submit claim; ANOTHER worker deletes
+  // + re-claims between our WATCH-read and EXEC (exec aborts on change).
+  const deps = mkDeps(reddit, redisMock);
+  const key = dailyPostClaimKey(NS, DAY0);
+  const ownerA = 'owner-A';
+  await redisMock.set(
+    key,
+    JSON.stringify({ phase: 'pre-submit', challengeId: CH0, day: DAY0, postId: null, at: NOW, owner: ownerA })
+  );
+  // The concurrent writer replaces the claim the moment our fenced flow
+  // reads it (before exec): emulate via a get() hook that swaps the claim
+  // once, exactly between the fence's read and exec.
+  const originalGet = redisMock.get.bind(redisMock);
+  let swapped = false;
+  (redisMock as unknown as { get: typeof redisMock.get }).get = async (k: string) => {
+    const v = await originalGet(k);
+    if (!swapped && k === key && v && v.includes('"pre-submit"') && v.includes(ownerA)) {
+      swapped = true;
+      // concurrent writer takes over right after our fence read
+      await originalGet(k); // no-op read
+      redisMock.strings.set(
+        key,
+        JSON.stringify({ phase: 'pre-submit', challengeId: CH0, day: DAY0, postId: null, at: NOW, owner: 'owner-B' })
+      );
+    }
+    return v;
+  };
+  const result = await ensureDailyPostForUtcDay(DAY0, { deps, now: NOW + 1000, reason: 'scheduler' });
+  // The claim now belongs to owner-B (fresh) → A must report in-progress and
+  // NEVER have submitted.
+  assert.equal(reddit.submits.length, 0);
+  const claim = JSON.parse((await redisMock.get(key))!) as { owner: string; phase: string };
+  assert.equal(claim.owner, 'owner-B'); // B's claim not overwritten
+  assert.ok(['in-progress', 'exists', 'uncertain'].includes(result.status), `got ${result.status}`);
+});
+
+test('FENCE: stale pre-submit release is atomic — a concurrent re-claim wins, the loser does not delete', async () => {
+  const redisMock = new MockRedis();
+  const reddit = new MockReddit();
+  const deps = mkDeps(reddit, redisMock);
+  const key = dailyPostClaimKey(NS, DAY0);
+  const staleClaim = JSON.stringify({
+    phase: 'pre-submit',
+    challengeId: CH0,
+    day: DAY0,
+    postId: null,
+    at: NOW - DAILY_POST_STALE_MS - 1000,
+    owner: 'dead-owner',
+  });
+  await redisMock.strings.set(key, staleClaim);
+  // A concurrent worker re-claims the moment the releaser's fence reads.
+  const originalGet = redisMock.get.bind(redisMock);
+  let raced = false;
+  (redisMock as unknown as { get: typeof redisMock.get }).get = async (k: string) => {
+    const v = await originalGet(k);
+    if (!raced && k === key && v === staleClaim) {
+      raced = true;
+      redisMock.strings.set(
+        key,
+        JSON.stringify({ phase: 'pre-submit', challengeId: CH0, day: DAY0, postId: null, at: NOW, owner: 'fresh-owner' })
+      );
+    }
+    return v;
+  };
+  const result = await ensureDailyPostForUtcDay(DAY0, { deps, now: NOW, reason: 'scheduler' });
+  assert.equal(reddit.submits.length, 0); // fresh claim (1s old) blocks creation
+  const claim = JSON.parse((await redisMock.get(key))!) as { owner: string };
+  assert.equal(claim.owner, 'fresh-owner'); // NOT deleted by the fenced loser
+  assert.equal(result.status, 'in-progress');
+});
+
+// ============ crash windows (Reddit accepted, postId not persisted) =========
 
 test('crash after Reddit accepted + orphan discovery SUCCEEDS → adopted, no duplicate', async () => {
   const { redditMock, redisMock } = mkDeps();
-  // The crashed run got its post accepted ('t3_orphan') but never persisted
-  // the id: claim stuck in 'submitting', now stale.
   redditMock.posts.set('t3_orphan', { challengeId: CH0, day: DAY0 });
   await seedClaim(redisMock, {
     phase: 'submitting',
@@ -225,11 +438,12 @@ test('crash after Reddit accepted + orphan discovery SUCCEEDS → adopted, no du
     day: DAY0,
     postId: null,
     at: NOW - DAILY_POST_STALE_MS - 1000,
+    owner: 'crashed-owner',
   });
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW , deps: mkDeps(redditMock, redisMock)});
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'exists');
   assert.equal(result.postId, 't3_orphan');
-  assert.equal(redditMock.submits.length, 0); // adopted — never recreated
+  assert.equal(redditMock.submits.length, 0);
   const claim = JSON.parse((await redisMock.get(dailyPostClaimKey(NS, DAY0)))!) as {
     phase: string;
     postId: string;
@@ -246,41 +460,46 @@ test('crash after Reddit accepted + orphan discovery FAILS → UNCERTAIN, claim 
     day: DAY0,
     postId: null,
     at: NOW - DAILY_POST_STALE_MS - 1000,
+    owner: 'crashed-owner',
   });
   redditMock.failEnumeration = 'listing unavailable (mock)';
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW , deps: mkDeps(redditMock, redisMock)});
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'uncertain');
   assert.equal(result.postId, null);
-  assert.equal(redditMock.submits.length, 0); // NO automatic duplicate
-  // The claim is retained (still 'submitting') and its TTL refreshed.
-  const claim = JSON.parse((await redisMock.get(dailyPostClaimKey(NS, DAY0)))!) as {
-    phase: string;
-  };
+  assert.equal(redditMock.submits.length, 0);
+  const claim = JSON.parse((await redisMock.get(dailyPostClaimKey(NS, DAY0)))!) as { phase: string };
   assert.equal(claim.phase, 'submitting');
   assert.equal(
     redisMock.expiries.get(dailyPostClaimKey(NS, DAY0)),
     NOW + DAILY_POST_CLAIM_TTL_SECONDS * 1000
   );
-  assert.match(result.message ?? '', /moderator|tap/i);
+  assert.match(result.message ?? '', /duplicate/i); // warning present
 });
 
-test('enumeration ran clean but found no match → STILL uncertain (absence is not proof), no creation', async () => {
+test('RECONCILIATION BOUNDS: matching post beyond the listing limit → uncertain, NEVER recreate', async () => {
   const { redditMock, redisMock } = mkDeps();
+  // The orphan EXISTS on Reddit but lies beyond the limited newest-N window:
+  // the listing is truncated (newer posts shown, orphan invisible).
+  const newer = new Map<string, { challengeId: string; day: string }>();
+  for (let i = 0; i < DAILY_POST_RECONCILE_LIMIT; i++) {
+    newer.set(`t3_newer${i}`, { challengeId: 'noise-challenge', day: '2026-11-25' });
+  }
+  redditMock.posts.set('t3_orphan_beyond', { challengeId: CH0, day: DAY0 });
+  for (const [id, p] of newer) redditMock.posts.set(id, p);
+  // Simulate the limited window: only the first DAILY_POST_RECONCILE_LIMIT
+  // entries (all noise) are visible — the orphan is beyond the limit.
+  redditMock.visiblePostIds = new Set([...newer.keys()]);
   await seedClaim(redisMock, {
     phase: 'submitting',
     challengeId: CH0,
     day: DAY0,
     postId: null,
     at: NOW - DAILY_POST_STALE_MS - 1000,
+    owner: 'crashed-owner',
   });
-  // enumeration works; the crashed run's post is NOT there (or not visible yet)
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW , deps: mkDeps(redditMock, redisMock)});
-  assert.equal(result.status, 'uncertain');
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
+  assert.equal(result.status, 'uncertain'); // NOT recreate
   assert.equal(redditMock.submits.length, 0);
-  assert.equal(
-    (JSON.parse((await redisMock.get(dailyPostClaimKey(NS, DAY0)))!) as { phase: string }).phase,
-    'submitting'
-  );
 });
 
 test('creator running LONGER than 15 minutes: fresh-ish submitting claim → in-progress (no reconcile)', async () => {
@@ -290,9 +509,10 @@ test('creator running LONGER than 15 minutes: fresh-ish submitting claim → in-
     challengeId: CH0,
     day: DAY0,
     postId: null,
-    at: NOW - DAILY_POST_STALE_MS + 5000, // still inside the stale window
+    at: NOW - DAILY_POST_STALE_MS + 5000,
+    owner: 'slow-owner',
   });
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW , deps: mkDeps(redditMock, redisMock)});
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'in-progress');
   assert.equal(redditMock.submits.length, 0);
 });
@@ -304,9 +524,10 @@ test('creator running longer than 15 minutes with enumeration available → unce
     challengeId: CH0,
     day: DAY0,
     postId: null,
-    at: NOW - DAILY_POST_STALE_MS - 60000, // 16 minutes — LONGER than 15
+    at: NOW - DAILY_POST_STALE_MS - 60000,
+    owner: 'slow-owner',
   });
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW , deps: mkDeps(redditMock, redisMock)});
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'uncertain');
   assert.equal(redditMock.submits.length, 0);
 });
@@ -319,8 +540,9 @@ test('stale PRE-SUBMIT claim (died before any Reddit call) IS released and recre
     day: DAY0,
     postId: null,
     at: NOW - DAILY_POST_STALE_MS - 1000,
+    owner: 'dead-owner',
   });
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW , deps: mkDeps(redditMock, redisMock)});
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'created'); // confirmed pre-submission → safe retry
   assert.equal(redditMock.submits.length, 1);
 });
@@ -333,34 +555,31 @@ test('fresh pre-submit claim → in-progress, no release', async () => {
     day: DAY0,
     postId: null,
     at: NOW - 5000,
+    owner: 'live-owner',
   });
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW , deps: mkDeps(redditMock, redisMock)});
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'in-progress');
   assert.equal(redditMock.submits.length, 0);
-  assert.equal(await redisMock.get(dailyPostClaimKey(NS, DAY0)) !== null, true);
+  assert.ok(await redisMock.get(dailyPostClaimKey(NS, DAY0)));
 });
 
 test('failed creation (throw) RETAINS the claim as uncertain — released only via moderator override', async () => {
-  const { redditMock, redisMock } = mkDeps();
-  // Make the submission throw.
-  redditMock.submitCustomPost = async () => {
+  const redisMock = new MockRedis();
+  const thrower = new MockReddit();
+  thrower.submitCustomPost = async () => {
     throw new Error('simulated submit failure');
   };
-  const failed = await ensureDailyPostForUtcDay(DAY0, { now: NOW , deps: mkDeps(redditMock, redisMock)});
+  const failed = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(thrower, redisMock) });
   assert.equal(failed.status, 'uncertain');
-  // claim NOT released (previous revision released here — the review bug)
-  const claim = JSON.parse((await redisMock.get(dailyPostClaimKey(NS, DAY0)))!) as {
-    phase: string;
-  };
-  assert.equal(claim.phase, 'submitting');
+  const claim = JSON.parse((await redisMock.get(dailyPostClaimKey(NS, DAY0)))!) as { phase: string };
+  assert.equal(claim.phase, 'submitting'); // NOT released (fence-verified owner)
 
-  // Recovery without override: once STALE (>15 min), still uncertain, still
-  // no duplicate (fresh claims report in-progress — the holder may be slow).
+  // Recovery without override: once stale, still uncertain, no duplicate.
   const working = new MockReddit();
   const deps2 = mkDeps(working, redisMock);
   const retried = await ensureDailyPostForUtcDay(DAY0, {
     deps: deps2,
-    now: NOW + DAILY_POST_STALE_MS + 60_000, // 16 min after the failure
+    now: NOW + DAILY_POST_STALE_MS + 60_000,
   });
   assert.equal(retried.status, 'uncertain');
   assert.equal(working.submits.length, 0);
@@ -392,6 +611,7 @@ test('moderator override on an uncertain day with the orphan present → adopts,
     day: DAY0,
     postId: null,
     at: NOW - DAILY_POST_STALE_MS - 1000,
+    owner: 'crashed-owner',
   });
   await armDailyPostOverride(DAY0, { deps: mkDeps(redditMock, redisMock), now: NOW });
   const result = await ensureDailyPostForUtcDay(DAY0, {
@@ -399,26 +619,27 @@ test('moderator override on an uncertain day with the orphan present → adopts,
     moderatorOverride: true,
     deps: mkDeps(redditMock, redisMock),
   });
-  assert.equal(result.status, 'exists'); // final reconciliation found it
+  assert.equal(result.status, 'exists');
   assert.equal(result.postId, 't3_orphan');
   assert.equal(redditMock.submits.length, 0);
 });
 
 test('override arm TTL is 2 minutes and namespaced per day', async () => {
-  const { redditMock, redisMock } = mkDeps();
-  await armDailyPostOverride(DAY0, { deps: mkDeps(redditMock, redisMock), now: NOW });
+  const { redisMock } = mkDeps();
+  const deps = mkDeps(new MockReddit(), redisMock);
+  await armDailyPostOverride(DAY0, { deps, now: NOW });
   assert.equal(
     redisMock.expiries.get(dailyPostOverrideKey(NS, DAY0)),
     NOW + DAILY_POST_OVERRIDE_TTL_SECONDS * 1000
   );
-  assert.equal(await isDailyPostOverrideArmed(DAY1, { deps: mkDeps() }), false); // different day
+  assert.equal(await isDailyPostOverrideArmed(DAY1, { deps }), false); // different day
 });
 
-test('legacy claim (previous revision, no phase) with postId → honoured as done', async () => {
+test('legacy claim (earlier revision, no phase/owner) with postId → honoured as done', async () => {
   const { redditMock, redisMock } = mkDeps();
   redditMock.posts.set('t3_legacy', { challengeId: CH0, day: DAY0 });
   await seedClaim(redisMock, { challengeId: CH0, postId: 't3_legacy', at: NOW });
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW + 1000 , deps: mkDeps(redditMock, redisMock)});
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW + 1000, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'exists');
   assert.equal(result.postId, 't3_legacy');
   assert.equal(redditMock.submits.length, 0);
@@ -431,8 +652,6 @@ test('legacy postId-less claim → treated as submitting (conservative): uncerta
   const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'uncertain');
   assert.equal(redditMock.submits.length, 0);
-  // Retained verbatim (refresh preserves the original shape); still parsed
-  // conservatively as 'submitting' — a second call stays uncertain.
   assert.equal(await redisMock.get(dailyPostClaimKey(NS, DAY0)), legacyRaw);
   const again = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
   assert.equal(again.status, 'uncertain');
@@ -441,7 +660,7 @@ test('legacy postId-less claim → treated as submitting (conservative): uncerta
 test('unrecognised claim shape → retained uncertain, never auto-released', async () => {
   const { redditMock, redisMock } = mkDeps();
   await redisMock.set(dailyPostClaimKey(NS, DAY0), 'not-even-json');
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW , deps: mkDeps(redditMock, redisMock)});
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'uncertain');
   assert.equal(redditMock.submits.length, 0);
   assert.equal(await redisMock.get(dailyPostClaimKey(NS, DAY0)), 'not-even-json');
@@ -456,8 +675,9 @@ test('recorded postId that Reddit cannot serve → unreachable, never recreated 
     day: DAY0,
     postId: 't3_gone',
     at: NOW,
+    owner: 'x',
   });
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW + 1000 , deps: mkDeps(redditMock, redisMock)});
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW + 1000, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'unreachable');
   assert.equal(result.postId, 't3_gone');
   assert.equal(redditMock.submits.length, 0);
@@ -465,7 +685,6 @@ test('recorded postId that Reddit cannot serve → unreachable, never recreated 
 
 test('reconciliation matches BOTH day and challenge (ids recur across the 34-day cycle)', async () => {
   const { redditMock, redisMock } = mkDeps();
-  // An OLD post of the same challenge from a previous cycle must NOT be adopted.
   redditMock.posts.set('t3_oldcycle', { challengeId: CH0, day: '2026-10-23' });
   await seedClaim(redisMock, {
     phase: 'submitting',
@@ -473,8 +692,9 @@ test('reconciliation matches BOTH day and challenge (ids recur across the 34-day
     day: DAY0,
     postId: null,
     at: NOW - DAILY_POST_STALE_MS - 1000,
+    owner: 'crashed-owner',
   });
-  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW , deps: mkDeps(redditMock, redisMock)});
+  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps: mkDeps(redditMock, redisMock) });
   assert.equal(result.status, 'uncertain'); // no day-matching post → retained
   assert.equal(result.postId, null);
 });

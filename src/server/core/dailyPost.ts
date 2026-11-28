@@ -1,4 +1,4 @@
-// Daily-post idempotency (Stage 3.7 daily posting — REVISED per review).
+// Daily-post idempotency (Stage 3.7 daily posting — OWNER-FENCED revision).
 //
 // One post maximum per subreddit installation and UTC day. BOTH the
 // devvit.json-scheduled task (/internal/scheduler/daily-post) and the
@@ -8,17 +8,40 @@
 //
 // ============================ CLAIM STATE MACHINE ============================
 // Redis key `rf:dailypost:{subredditId}:{utcDay}`, atomic SET(NX) + TTL 48h:
-//   1. {phase:'pre-submit', …}  — claimed; NO submission has been attempted.
-//   2. {phase:'submitting', …}  — written IMMEDIATELY BEFORE the Reddit call;
-//                                 from here on the outcome is UNKNOWABLE to
-//                                 any later run (Reddit may have accepted).
-//   3. {phase:'done', postId}   — resolved; later calls return/verify it.
+//   1. {phase:'pre-submit', owner}  — claimed; NO submission has been attempted.
+//   2. {phase:'submitting', owner}  — written IMMEDIATELY BEFORE the Reddit
+//      call via an OWNER-FENCED transaction; from here on the outcome is
+//      UNKNOWABLE to any later run (Reddit may have accepted).
+//   3. {phase:'done', owner, postId} — resolved; later calls return/verify it.
 //
-// RECOVERY RULES (review directives 3–5):
+// =========================== OWNER FENCING (audit fix) =======================
+// Every execution generates a unique owner token (crypto.randomUUID()). The
+// token is stored in the claim at claim time, and EVERY subsequent write to
+// the claim — the pre-submit→submitting transition, completion (→done),
+// adoption writes, uncertain-state TTL renewal, stale-claim release, and the
+// moderator override clear — is executed as a WATCH/MULTI/EXEC transaction
+// that re-reads the claim and verifies the OBSERVED owner token and phase
+// still match before writing (guarded compare-and-set). Fence verification
+// uses the same mechanism the player-result store uses on its per-user string
+// keys; verified against the installed typings:
+//   • RedisClient.watch(...keys): Promise<TxClientLike>   (types/redis.d.ts:724)
+//   • TxClientLike: multi(), set(k, v, {expiration}), del(), expire(), exec(),
+//     unwatch() — so verify + write + TTL ride ONE atomic transaction.
+//   • Reads happen through the PLAIN client between watch() and multi():
+//     the SDK rejects pre-multi reads on the transaction client (verified
+//     against @devvit/test v0.15.4 in store.ts — same pattern reused here).
+//   • exec() resolves an array (or throws); null/undefined/non-array/EMPTY
+//     array = WATCH abort (key changed) — store.ts-verified semantics.
+// A fenced writer that loses (claim changed under it) NEVER overwrites,
+// NEVER releases, and NEVER submits — it re-reads the current claim and
+// responds to that state instead.
+//
+// RECOVERY RULES (review directives 3–5, first revision):
 // • A 'pre-submit' claim older than STALE_MS means the holder died BETWEEN the
 //   claim write and the submitting write — no Reddit call was ever made — so
 //   this is the ONLY claim state that is automatically released (confirmed
-//   pre-submission failure). Releasing it is safe and keeps the day available.
+//   pre-submission failure), and even that release is fenced: if the claim
+//   changed under the releaser, nothing is deleted.
 // • A 'submitting' claim is AMBIGUOUS FOREVER: it is never released
 //   automatically and never auto-recreated, regardless of age. Recovery is
 //   reconciliation only: the installation's own subreddit is enumerated via
@@ -26,12 +49,15 @@
 //   verified from the server context — NOT an app-username convention, which
 //   the installed SDK does not expose) and a post whose postData matches BOTH
 //   the UTC day and the challenge id is adopted.
+// • Reconciliation is BOUNDED: getNewPosts honors ListingFetchOptions
+//   {limit, pageSize} and returns at most `limit` NEWEST posts. A post missing
+//   from that window is NOT proof Reddit did not create it — a "no match"
+//   result therefore RETAINS the uncertain claim; it never triggers creation.
 // • If reconciliation cannot establish whether the post exists (enumeration
-//   unavailable, failed, or found no match — absence in a listing is NOT
-//   proof of non-existence), the claim is RETAINED ('uncertain'): the caller
-//   gets explicit instructions and the day is blocked for automatic creation.
-//   This is deliberate: correctness (never duplicate) over availability.
-//   The moderator override (below) is the availability lever.
+//   unavailable, failed, truncated without a match), the claim is RETAINED
+//   ('uncertain'): the caller gets explicit instructions and the day is
+//   blocked for automatic creation. Correctness (never duplicate) over
+//   availability; the moderator override (below) is the availability lever.
 // • A thrown error from submitCustomPost is NOT treated as a confirmed
 //   pre-submission failure (the call may have been accepted and the response
 //   lost) — the claim stays 'submitting' and the flow above applies.
@@ -40,12 +66,16 @@
 // The existing menu item runs a two-click confirm (no new menu items):
 //   click 1 on an uncertain day: arms an override key
 //        rf:dailypost:{subredditId}:{utcDay}:override (TTL 2 min) and shows
-//        instructions ("verify r/<sub> has no post for <date>, then tap
-//        again within 2 minutes").
+//        instructions INCLUDING THE DUPLICATE WARNING ("if the original
+//        request was in fact accepted later, the replacement can duplicate
+//        it — verify r/<sub> first").
 //   click 2 (override armed): ensureDailyPostForUtcDay(…, moderatorOverride)
 //        makes ONE final reconciliation attempt (adopting a found post), and
-//        only if that fails clears the retained claim and creates a
-//        replacement AS AN EXPLICIT HUMAN DECISION. Logged loudly.
+//        only if that fails clears the retained claim — via a fenced delete —
+//        and creates a replacement AS AN EXPLICIT HUMAN DECISION. Logged
+//        loudly. Because an in-flight Reddit request can still be accepted
+//        AFTER the override, a duplicate remains possible in that window;
+//        the moderator confirms this before the second click.
 //
 // ================= AT-MOST-ONCE vs AVAILABILITY TRADE-OFF ====================
 // Without adoption success, this system is AT-MOST-ONCE: after an ambiguous
@@ -58,15 +88,28 @@
 // keyed by challenge:{id} — NOT by post — so scores, the daily ZSET, and
 // idempotency can never double-count across duplicate posts.
 //
-// Legacy note: claims written by the previous revision
-// ({challengeId, postId, at} without a phase) are honoured — with a postId
-// they are treated as 'done', without one as 'submitting' (conservative).
+// ======================= TTL RETENTION DERIVATION (audit) ====================
+// No route can target a past UTC day: scheduler.ts, menu.ts and triggers.ts
+// all derive the day from the SERVER CLOCK (utcDayKey() of Date.now()), so a
+// delayed scheduler redelivery or a late moderator action still resolves to
+// the CURRENT day. Day D's claim can therefore only be read/targeted while
+// the clock reads day D — at most ~24h (plus the 00:05 cron offset and any
+// clock skew; a skew >5 min would be required to straddle midnight, which is
+// a platform fault, not a scheduling guarantee we rely on). The claim TTL of
+// 48h strictly exceeds that targeting window, so a claim cannot expire before
+// the last possible targeting of its day: expiry can never produce a
+// duplicate through any route-reachable path. Uncertain claims are refreshed
+// (TTL re-armed) on every encounter, so retention only ever extends.
+//
+// Legacy note: claims written by earlier revisions ({challengeId, postId, at}
+// without phase/owner) are honoured — with a postId they are treated as
+// 'done', without one as 'submitting' (conservative). Their owner token is
+// undefined; fencing still works because every guard compares the OBSERVED
+// owner+phase pair, whatever it is.
 
 import { context, redis, reddit } from '@devvit/web/server';
 import { scheduledChallengeIdFor } from '../challenge.ts';
 import { createPost } from './post.ts';
-
-export { DAILY_POST_TITLE } from './post.ts';
 
 /** Claim TTL: covers the day plus a manual retry window (2 days). */
 export const DAILY_POST_CLAIM_TTL_SECONDS = 48 * 3600;
@@ -78,6 +121,8 @@ export const DAILY_POST_OVERRIDE_TTL_SECONDS = 120;
  * that a merely slow run is never interrupted.
  */
 export const DAILY_POST_STALE_MS = 15 * 60 * 1000;
+/** Reconciliation window: the newest N posts of the installation's subreddit. */
+export const DAILY_POST_RECONCILE_LIMIT = 50;
 
 export type DailyPostStatus =
   | 'created' // this call submitted the post
@@ -101,6 +146,16 @@ export type DailyPostLike = {
   getPostData(): Promise<{ challengeId?: unknown; day?: unknown } | undefined>;
 };
 
+/** The WATCH/transaction surface of the installed SDK (TxClientLike). */
+export interface TxLike {
+  multi(): Promise<unknown>;
+  set(key: string, value: string, options?: { expiration?: Date }): Promise<unknown>;
+  del(key: string): Promise<unknown>;
+  expire(key: string, seconds: number): Promise<unknown>;
+  exec(): Promise<unknown>;
+  unwatch(): Promise<unknown>;
+}
+
 export interface DailyPostDeps {
   redis: {
     get(key: string): Promise<string | undefined>;
@@ -110,6 +165,8 @@ export interface DailyPostDeps {
       options?: { nx?: boolean; expiration?: Date }
     ): Promise<unknown>;
     del(key: string): Promise<unknown>;
+    /** WATCH — verified: RedisClient.watch(...keys) → TxClientLike. */
+    watch(key: string): Promise<TxLike>;
   };
   reddit: {
     submitCustomPost(opts: {
@@ -119,8 +176,9 @@ export interface DailyPostDeps {
     getPostById(id: string): Promise<DailyPostLike>;
     /**
      * Subreddit-scoped newest-first listing — verified against the installed
-     * SDK (RedditClient.getNewPosts → Listing<Post>, Post.getPostData()).
-     * Optional so mocks/harnesses without it degrade to 'uncertain'.
+     * SDK (RedditClient.getNewPosts → Listing<Post>, Post.getPostData();
+     * ListingFetchOptions {limit, pageSize}). Optional so mocks/harnesses
+     * without it degrade to 'uncertain'.
      */
     getNewPosts?(opts: {
       subredditName?: string;
@@ -151,23 +209,25 @@ type Claim = {
   day: string;
   postId: string | null;
   at: number;
+  /** Unique token of the execution that (last) wrote this claim version. */
+  owner?: string;
 };
 
 /**
  * Parses a claim. Returns null for unrecognised shapes. Legacy claims from
- * the previous revision ({challengeId, postId, at}, no phase) are mapped:
+ * earlier revisions ({challengeId, postId, at}, no phase/owner) are mapped:
  * with a postId → 'done'; without → 'submitting' (conservative).
  */
 function parseClaim(raw: string, day: string): Claim | null {
   try {
-    const p = JSON.parse(raw) as Partial<Claim> & { postId?: unknown };
+    const p = JSON.parse(raw) as Partial<Claim>;
     const at = typeof p.at === 'number' ? p.at : NaN;
     const ch = typeof p.challengeId === 'string' ? p.challengeId : null;
     if (ch === null || Number.isNaN(at)) return null;
+    const owner = typeof p.owner === 'string' ? p.owner : undefined;
     if (typeof p.phase === 'string' && ['pre-submit', 'submitting', 'done'].includes(p.phase)) {
-      const postId =
-        p.phase === 'done' && typeof p.postId === 'string' ? p.postId : null;
-      return { phase: p.phase as ClaimPhase, challengeId: ch, day, postId, at };
+      const postId = p.phase === 'done' && typeof p.postId === 'string' ? p.postId : null;
+      return { phase: p.phase as ClaimPhase, challengeId: ch, day, postId, at, owner };
     }
     // Legacy shape.
     const legacyPostId = typeof p.postId === 'string' ? p.postId : null;
@@ -177,6 +237,7 @@ function parseClaim(raw: string, day: string): Claim | null {
       day,
       postId: legacyPostId,
       at,
+      owner: undefined,
     };
   } catch {
     return null;
@@ -196,6 +257,61 @@ function claimSucceeded(setResponse: unknown): boolean {
   return setResponse === 'OK' || setResponse === true || setResponse === 1;
 }
 
+function newOwnerToken(): string {
+  return crypto.randomUUID();
+}
+
+/**
+ * OWNER-FENCED compare-and-set on the claim key. WATCH the key, re-read it
+ * through the plain client (store.ts-verified pattern), and only if the
+ * claim still shows the EXPECTED owner token AND phase, run MULTI +
+ * write(+TTL) + EXEC atomically. Outcomes:
+ *   'committed' — the guarded write applied.
+ *   'fenced'    — the claim no longer matches (changed under us): nothing
+ *                 was written; the caller must re-read and respond to the
+ *                 CURRENT state. Never overwrite, never release.
+ *   'aborted'   — WATCH abort (key changed between watch and exec): same
+ *                 handling as 'fenced'.
+ */
+async function fencedClaimWrite(
+  deps: DailyPostDeps,
+  key: string,
+  expect: { owner: string | undefined; phase: ClaimPhase },
+  next: Claim | 'DELETE',
+  ttlSeconds: number,
+  now: number
+): Promise<'committed' | 'fenced' | 'aborted'> {
+  const tx = await deps.redis.watch(key);
+  // Plain-client read between watch() and multi(): the SDK rejects pre-multi
+  // reads on the transaction client (store.ts-verified against 0.15.4).
+  const raw = await deps.redis.get(key);
+  // Day-agnostic parse: the fence compares owner+phase, and the caller
+  // already validated challengeId/day before invoking the fence.
+  const claim = raw ? parseClaim(raw, '') : null;
+  if (!claim || claim.owner !== expect.owner || claim.phase !== expect.phase) {
+    await tx.unwatch().catch(() => undefined);
+    return 'fenced';
+  }
+  await tx.multi();
+  if (next === 'DELETE') {
+    await tx.del(key);
+  } else {
+    await tx.set(key, JSON.stringify(next), {
+      expiration: new Date(now + ttlSeconds * 1000),
+    });
+  }
+  let execResult: unknown;
+  try {
+    execResult = await tx.exec();
+  } catch {
+    execResult = null; // SDK may surface abort as a rejection — treat as abort
+  }
+  if (execResult === null || execResult === undefined || !Array.isArray(execResult) || execResult.length === 0) {
+    return 'aborted';
+  }
+  return 'committed';
+}
+
 export type EnsureOptions = {
   /** Why the call was made — logging only; never affects the outcome. */
   reason?: 'scheduler' | 'menu' | 'install';
@@ -210,7 +326,7 @@ export type EnsureOptions = {
 };
 
 const MODERATOR_HELP =
-  'Verify r/{sub} has no Rangefinder post for {day}, then tap “Create Rangefinder challenge post” again within 2 minutes to create a replacement.';
+  'A previous run may or may not have created the post. VERIFY r/{sub} has no Rangefinder post for {day}, then tap “Create Rangefinder challenge post” again within 2 minutes to create a replacement. WARNING: if the original request was in fact accepted later, the replacement CAN duplicate it — verify before confirming.';
 
 /**
  * Ensure exactly one Rangefinder challenge post exists for `utcDay`
@@ -237,7 +353,7 @@ export async function ensureDailyPostForUtcDay(
   const key = dailyPostClaimKey(deps.namespace, utcDay);
   const reason = opts.reason ?? 'scheduler';
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     const raw = await deps.redis.get(key);
     if (typeof raw === 'string' && raw.length > 0) {
       const claim = parseClaim(raw, utcDay);
@@ -249,60 +365,107 @@ export async function ensureDailyPostForUtcDay(
         );
         return uncertainResult(challengeId, utcDay, deps, 'unrecognised claim retained');
       }
-      const outcome = await handleExistingClaim(
+      const outcome = await resolveExistingClaim(
         deps,
         key,
         claim,
+        raw,
         now,
         reason,
         opts.moderatorOverride === true
       );
       if (outcome !== null) return outcome;
-      // null = a confirmed pre-submission claim was released (or the
-      // moderator override cleared an uncertain one) — loop to claim/create.
+      // null = a fenced release succeeded (confirmed pre-submit failure) or
+      // the moderator override cleared the claim — loop to claim/create.
       continue;
     }
 
     // No claim: atomic single-step claim — only ONE concurrent caller wins.
+    const owner = newOwnerToken();
     const claim: Claim = {
       phase: 'pre-submit',
       challengeId,
       day: utcDay,
       postId: null,
       at: now,
+      owner,
     };
     const setResponse = await deps.redis.set(key, JSON.stringify(claim), {
       nx: true,
       expiration: new Date(now + DAILY_POST_CLAIM_TTL_SECONDS * 1000),
     });
     if (!claimSucceeded(setResponse)) {
-      continue; // lost the race — re-read the winner's claim once
+      continue; // lost the race — re-read the winner's claim
     }
 
-    // Mark the ambiguous phase BEFORE the Reddit call: from here the outcome
-    // is unknowable to later runs (crash = 'submitting' claim retained).
-    await deps.redis.set(
+    // Fenced transition pre-submit → submitting, BEFORE the Reddit call. If
+    // the claim changed under us (e.g. this process paused past STALE_MS and
+    // another worker released + re-claimed), we must NOT submit.
+    const transition = await fencedClaimWrite(
+      deps,
       key,
-      JSON.stringify({ ...claim, phase: 'submitting' } satisfies Claim),
-      { expiration: new Date(now + DAILY_POST_CLAIM_TTL_SECONDS * 1000) }
+      { owner, phase: 'pre-submit' },
+      { ...claim, phase: 'submitting' },
+      DAILY_POST_CLAIM_TTL_SECONDS,
+      now
     );
+    if (transition !== 'committed') {
+      console.warn(
+        `[rangefinder:dailypost] ${reason}: claim lost before submission (fence ${transition}) — re-reading current state, NOT submitting`
+      );
+      const current = await resolveCurrentState(deps, key, utcDay, challengeId, now, reason, opts.moderatorOverride === true);
+      if (current) return current;
+      continue;
+    }
+
     try {
-      const post = await createPost({ challengeId, day: utcDay }, deps.reddit.submitCustomPost.bind(deps.reddit));
-      await deps.redis.set(
+      const post = await createPost(
+        { challengeId, day: utcDay },
+        deps.reddit.submitCustomPost.bind(deps.reddit)
+      );
+      // Fenced completion submitting → done. If the claim changed while the
+      // Reddit call was in flight (only the moderator override can clear a
+      // 'submitting' claim), do NOT overwrite the new state.
+      const completion = await fencedClaimWrite(
+        deps,
         key,
-        JSON.stringify({
-          phase: 'done',
-          challengeId,
-          day: utcDay,
+        { owner, phase: 'submitting' },
+        { phase: 'done', challengeId, day: utcDay, postId: post.id, at: now, owner },
+        DAILY_POST_CLAIM_TTL_SECONDS,
+        now
+      );
+      if (completion === 'committed') {
+        console.log(
+          `[rangefinder:dailypost] ${reason} created post ${post.id} for ${utcDay} (challenge ${challengeId}) in ${deps.namespace}`
+        );
+        return { status: 'created', postId: post.id, challengeId };
+      }
+      console.warn(
+        `[rangefinder:dailypost] ${reason}: claim changed while Reddit accepted post ${post.id} (fence ${completion}) — re-reading; NOTE a moderator override may create a duplicate of ${post.id} (documented)`
+      );
+      // Try to re-record the outcome only if the key vanished entirely (NX).
+      const reRecord = await deps.redis.set(
+        key,
+        JSON.stringify({ phase: 'done', challengeId, day: utcDay, postId: post.id, at: now, owner }),
+        { nx: true, expiration: new Date(now + DAILY_POST_CLAIM_TTL_SECONDS * 1000) }
+      );
+      if (claimSucceeded(reRecord)) {
+        return {
+          status: 'created',
           postId: post.id,
-          at: now,
-        } satisfies Claim),
-        { expiration: new Date(now + DAILY_POST_CLAIM_TTL_SECONDS * 1000) }
-      );
-      console.log(
-        `[rangefinder:dailypost] ${reason} created post ${post.id} for ${utcDay} (challenge ${challengeId}) in ${deps.namespace}`
-      );
-      return { status: 'created', postId: post.id, challengeId };
+          challengeId,
+          message: 'claim was cleared mid-flight (moderator override?) — outcome re-recorded',
+        };
+      }
+      const current = await resolveCurrentState(deps, key, utcDay, challengeId, now, reason, opts.moderatorOverride === true);
+      if (current) return current;
+      return {
+        status: 'created',
+        postId: post.id,
+        challengeId,
+        message:
+          'created, but the claim changed mid-flight — a moderator override may create a duplicate of this post (documented)',
+      };
     } catch (error) {
       // NOT a confirmed pre-submission failure: Reddit may have accepted.
       // The claim STAYS in 'submitting' — never released automatically.
@@ -312,30 +475,32 @@ export async function ensureDailyPostForUtcDay(
       );
       const found = await reconcileDay(deps, utcDay, challengeId, reason);
       if (found.ok && found.postId) {
-        await deps.redis.set(
+        const adopt = await fencedClaimWrite(
+          deps,
           key,
-          JSON.stringify({
-            phase: 'done',
-            challengeId,
-            day: utcDay,
-            postId: found.postId,
-            at: now,
-          } satisfies Claim),
-          { expiration: new Date(now + DAILY_POST_CLAIM_TTL_SECONDS * 1000) }
+          { owner, phase: 'submitting' },
+          { phase: 'done', challengeId, day: utcDay, postId: found.postId, at: now, owner },
+          DAILY_POST_CLAIM_TTL_SECONDS,
+          now
         );
-        return {
-          status: 'exists',
-          postId: found.postId,
-          challengeId,
-          message: 'adopted after a failed creation attempt',
-        };
+        if (adopt === 'committed') {
+          return {
+            status: 'exists',
+            postId: found.postId,
+            challengeId,
+            message: 'adopted after a failed creation attempt',
+          };
+        }
+        // Fence failed — someone else resolved the claim; report current state.
+        const current = await resolveCurrentState(deps, key, utcDay, challengeId, now, reason, false);
+        if (current) return current;
       }
-      await refreshRetainedClaim(deps, key, utcDay, now);
+      await refreshRetainedClaim(deps, key, utcDay, owner, now);
       return uncertainResult(challengeId, utcDay, deps, `creation failed: ${message}`);
     }
   }
 
-  // Both attempts lost the race to a fresh claim.
+  // All attempts lost the race to a fresh claim.
   return {
     status: 'in-progress',
     postId: null,
@@ -355,20 +520,24 @@ function uncertainResult(
     status: 'uncertain',
     postId: null,
     challengeId,
-    message: `${detail}. A previous run may or may not have created the post — no automatic retry will run. ${help}`,
+    message: `${detail}. No automatic retry will run. ${help}`,
   };
 }
 
-/** Returns a result, or null when the caller should loop (claim released). */
-async function handleExistingClaim(
+/**
+ * One pass of claim handling. Returns a result, or null when a FENCED
+ * release/clear succeeded and the caller should loop (claim → create).
+ */
+async function resolveExistingClaim(
   deps: DailyPostDeps,
   key: string,
   claim: Claim,
+  raw: string,
   now: number,
   reason: EnsureOptions['reason'],
   moderatorOverride: boolean
 ): Promise<DailyPostResult | null> {
-  const { challengeId, day } = claim;
+  const { challengeId, day, owner } = claim;
 
   if (claim.phase === 'done' || claim.postId) {
     return verifyRecordedPost(deps, claim.postId!, challengeId);
@@ -386,12 +555,26 @@ async function handleExistingClaim(
     }
     // CONFIRMED pre-submission failure: the holder died between the claim
     // write and the submitting write — no Reddit call was ever made. The
-    // only claim state we release automatically.
-    console.warn(
-      `[rangefinder:dailypost] ${reason}: stale pre-submit claim for ${day} (age ${Math.round(age / 1000)}s) — confirmed no submission was attempted; releasing for retry`
+    // only claim state we release automatically — and even this release is
+    // FENCED: if the claim changed under us, nothing is deleted.
+    const release = await fencedClaimWrite(
+      deps,
+      key,
+      { owner, phase: 'pre-submit' },
+      'DELETE',
+      0,
+      now
     );
-    await deps.redis.del(key).catch(() => undefined);
-    return null;
+    if (release === 'committed') {
+      console.warn(
+        `[rangefinder:dailypost] ${reason}: stale pre-submit claim for ${day} (age ${Math.round(age / 1000)}s) — confirmed no submission was attempted; released for retry`
+      );
+      return null; // loop: fresh claim + create
+    }
+    console.warn(
+      `[rangefinder:dailypost] ${reason}: stale pre-submit release FENCED (${release}) — claim changed under us, re-reading`
+    );
+    return null; // loop: the next read sees the CURRENT claim and handles it
   }
 
   // phase === 'submitting': AMBIGUOUS at any age — Reddit may have accepted.
@@ -407,44 +590,99 @@ async function handleExistingClaim(
   }
   const found = await reconcileDay(deps, day, challengeId, reason);
   if (found.ok && found.postId) {
-    await deps.redis.set(
+    // Fenced adoption: only if the claim is still this exact submitting
+    // claim (same owner token). Never overwrite a claim that changed.
+    const adopt = await fencedClaimWrite(
+      deps,
       key,
-      JSON.stringify({
-        phase: 'done',
-        challengeId,
-        day,
-        postId: found.postId,
-        at: claim.at,
-      } satisfies Claim),
-      { expiration: new Date(now + DAILY_POST_CLAIM_TTL_SECONDS * 1000) }
+      { owner, phase: 'submitting' },
+      { phase: 'done', challengeId, day, postId: found.postId, at: claim.at, owner },
+      DAILY_POST_CLAIM_TTL_SECONDS,
+      now
     );
-    return {
-      status: 'exists',
-      postId: found.postId,
-      challengeId,
-      message: 'adopted after a crashed creation attempt',
-    };
+    if (adopt === 'committed') {
+      return {
+        status: 'exists',
+        postId: found.postId,
+        challengeId,
+        message: 'adopted after a crashed creation attempt',
+      };
+    }
+    console.warn(
+      `[rangefinder:dailypost] ${reason}: adoption FENCED (${adopt}) — claim changed under us, re-reading`
+    );
+    return null; // loop: handle the current state
   }
   if (moderatorOverride) {
     // Explicit human decision (two-click confirm): one last reconciliation
-    // already failed — clear the retained claim and create a replacement.
+    // already failed — clear the retained claim via a FENCED delete and
+    // create a replacement. See MODERATOR_HELP for the duplicate warning.
+    const clear = await fencedClaimWrite(deps, key, { owner, phase: 'submitting' }, 'DELETE', 0, now);
+    if (clear === 'committed') {
+      console.warn(
+        `[rangefinder:dailypost] ${reason}: MODERATOR OVERRIDE for ${day} (${challengeId}) — uncertain claim cleared, replacement will be created`
+      );
+      return null; // loop: fresh claim + create
+    }
     console.warn(
-      `[rangefinder:dailypost] ${reason}: MODERATOR OVERRIDE for ${day} (${challengeId}) — uncertain claim cleared, replacement will be created`
+      `[rangefinder:dailypost] ${reason}: moderator override FENCED (${clear}) — claim changed under us, re-reading`
     );
-    await deps.redis.del(key).catch(() => undefined);
     return null;
   }
   console.error(
     `[rangefinder:dailypost] ${reason}: uncertain outcome for ${day} (${challengeId}) — reconciliation ${found.detail}; claim RETAINED, no automatic retry`
   );
-  await refreshRetainedClaim(deps, key, day, now);
+  await refreshRetainedClaim(deps, key, day, owner, now, raw);
   return uncertainResult(challengeId, day, deps, found.detail);
 }
 
 /**
+ * Re-read the claim once and respond to its CURRENT state (used after a
+ * fenced abort). Returns null when the key is gone.
+ */
+async function resolveCurrentState(
+  deps: DailyPostDeps,
+  key: string,
+  utcDay: string,
+  challengeId: string,
+  now: number,
+  reason: EnsureOptions['reason'],
+  moderatorOverride: boolean
+): Promise<DailyPostResult | null> {
+  const raw = await deps.redis.get(key);
+  if (!raw) return null;
+  const claim = parseClaim(raw, utcDay);
+  if (!claim || claim.challengeId !== challengeId || claim.day !== utcDay) {
+    return uncertainResult(challengeId, utcDay, deps, 'unrecognised claim retained');
+  }
+  const outcome = await resolveExistingClaim(
+    deps,
+    key,
+    claim,
+    raw,
+    now,
+    reason,
+    moderatorOverride
+  );
+  if (outcome) return outcome;
+  // Released by this pass (stale pre-submit) — report in-progress-like state;
+  // the NEXT caller will claim and create.
+  return {
+    status: 'in-progress',
+    postId: null,
+    challengeId,
+    message: 'Previous claim was released during this call; retry to create.',
+  };
+}
+
+/**
  * Reconcile the day against the installation's subreddit via the verified
- * SDK surface (getNewPosts → Post.getPostData). A match requires BOTH the
- * UTC day and the challenge id (challenge ids recur every 34 days).
+ * SDK surface (getNewPosts → Post.getPostData). BOUNDED: the listing returns
+ * at most DAILY_POST_RECONCILE_LIMIT newest posts (ListingFetchOptions
+ * {limit, pageSize}); a post beyond that window — or lagging the index — is
+ * invisible here, so "no match" is NOT proof of non-existence and never
+ * triggers creation. A match requires BOTH the UTC day and the challenge id
+ * (challenge ids recur every 34 days).
  */
 type ReconcileOutcome = { ok: boolean; postId: string | null; detail: string };
 
@@ -460,8 +698,8 @@ async function reconcileDay(
   try {
     const listing = await deps.reddit.getNewPosts({
       subredditName: deps.subredditName,
-      limit: 50,
-      pageSize: 50,
+      limit: DAILY_POST_RECONCILE_LIMIT,
+      pageSize: DAILY_POST_RECONCILE_LIMIT,
     });
     const posts = await listing.all();
     for (const post of posts) {
@@ -473,12 +711,12 @@ async function reconcileDay(
         return { ok: true, postId: post.id, detail: 'found matching post' };
       }
     }
-    // Worked, no match — still NOT proof of non-existence (listing lag,
-    // page window); callers retain the uncertain claim regardless.
+    // Worked, no match within the LIMITED window — still NOT proof of
+    // non-existence; callers retain the uncertain claim regardless.
     return {
       ok: true,
       postId: null,
-      detail: `enumerated ${posts.length} recent posts, no match`,
+      detail: `enumerated ${posts.length} newest posts (limit ${DAILY_POST_RECONCILE_LIMIT}), no match — absence is not proof`,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -486,18 +724,27 @@ async function reconcileDay(
   }
 }
 
-/** Re-arm the TTL on a retained uncertain claim (sliding 48h retention). */
+/**
+ * Re-arm the TTL on a retained uncertain claim — FENCED: only if the claim
+ * still shows the expected owner token and 'submitting' phase (never clobbers
+ * a claim that was adopted/resolved meanwhile). Pass `expectedRaw` to write
+ * the exact observed value back (legacy claims keep their shape).
+ */
 async function refreshRetainedClaim(
   deps: DailyPostDeps,
   key: string,
   utcDay: string,
-  now: number
+  expectedOwner: string | undefined,
+  now: number,
+  expectedRaw?: string
 ): Promise<void> {
   try {
-    const raw = await deps.redis.get(key);
+    const raw = expectedRaw ?? (await deps.redis.get(key));
     if (!raw) return; // gone (TTL) — nothing to refresh
     const claim = parseClaim(raw, utcDay);
-    if (!claim || claim.phase !== 'submitting') return; // resolved meanwhile
+    if (!claim || claim.phase !== 'submitting' || claim.owner !== expectedOwner) {
+      return; // resolved or changed — do not clobber
+    }
     await deps.redis.set(key, raw, {
       expiration: new Date(now + DAILY_POST_CLAIM_TTL_SECONDS * 1000),
     });
