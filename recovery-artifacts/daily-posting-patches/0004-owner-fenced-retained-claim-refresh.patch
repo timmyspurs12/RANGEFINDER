@@ -1,0 +1,310 @@
+From b692d7da337c55ea68aa4a49d3ed628e299ea17f Mon Sep 17 00:00:00 2001
+From: timmyspurs12 <196032606+timmyspurs12@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 20:01:54 +0000
+Subject: [PATCH] Daily posting: refreshRetainedClaim is now an atomic
+ WATCH/MULTI/EXEC compare-and-set
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Audit finding closed: the uncertain-claim TTL refresh was described as
+owner-fenced but used an ordinary Redis SET, with two unsafe paths:
+(1) resolveExistingClaim passed a pre-reconciliation expectedRaw snapshot,
+so a claim replaced during the async reconciliation would be blindly
+restored; (2) the creation-failure path's GET-then-SET had a TOCTOU window.
+
+Fix: refreshRetainedClaim now WATCHes the claim key, reads the current
+value through the plain client (store-verified pattern), returns without
+writing when the key is missing, requires exact expectedRaw equality when
+a snapshot was captured, requires phase==='submitting' AND
+owner===expectedOwner on the freshly observed value, then MULTI/SET (same
+raw value, refreshed TTL)/EXEC. null|undefined|non-array|empty EXEC
+results are treated as an abort; there is NO ordinary-SET fallback on any
+path. Mismatch paths and teardown use best-effort UNWATCH; the existing
+best-effort try/catch is preserved — a refresh failure never overwrites
+a claim (worst case: retention not extended; 48h TTL still bounds it).
+
+Two deterministic regression tests added (both proven to FAIL against the
+previous implementation):
+- REFRESH FENCE A: claim replaced by worker B during Reddit
+  reconciliation → the stale pre-reconciliation snapshot is never
+  restored; B's exact claim value stands; no ordinary SET after the swap;
+  no replacement post.
+- REFRESH FENCE B: submitCustomPost throws (no-snapshot path); the
+  refresh's post-WATCH read returns the caller's claim while the stored
+  value is swapped to worker B's before EXEC → EXEC aborts, no fallback
+  SET, B's exact claim remains, no replacement post.
+Header comment corrected to state the renewal's raw-snapshot equality;
+at-most-once policy and moderator-override duplicate caveat unchanged.
+
+Validation: npm run test:unit 75/75 (was 73), npm run typecheck 0 errors,
+npm run lint 0 problems. Diff scoped to dailyPost.ts + dailyPost.test.ts.
+Local commit only — not pushed, no PR.
+
+Co-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>
+---
+ src/server/core/dailyPost.ts |  78 ++++++++++++++++---
+ src/server/dailyPost.test.ts | 141 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 209 insertions(+), 10 deletions(-)
+
+diff --git a/src/server/core/dailyPost.ts b/src/server/core/dailyPost.ts
+index d9a5ea2..0341881 100644
+--- a/src/server/core/dailyPost.ts
++++ b/src/server/core/dailyPost.ts
+@@ -18,7 +18,9 @@
+ // Every execution generates a unique owner token (crypto.randomUUID()). The
+ // token is stored in the claim at claim time, and EVERY subsequent write to
+ // the claim — the pre-submit→submitting transition, completion (→done),
+-// adoption writes, uncertain-state TTL renewal, stale-claim release, and the
++// adoption writes, uncertain-state TTL renewal (which additionally requires
++// the pre-reconciliation raw snapshot to match exactly when one was
++// captured), stale-claim release, and the
+ // moderator override clear — is executed as a WATCH/MULTI/EXEC transaction
+ // that re-reads the claim and verifies the OBSERVED owner token and phase
+ // still match before writing (guarded compare-and-set). Fence verification
+@@ -725,10 +727,32 @@ async function reconcileDay(
+ }
+ 
+ /**
+- * Re-arm the TTL on a retained uncertain claim — FENCED: only if the claim
+- * still shows the expected owner token and 'submitting' phase (never clobbers
+- * a claim that was adopted/resolved meanwhile). Pass `expectedRaw` to write
+- * the exact observed value back (legacy claims keep their shape).
++ * Re-arm the TTL on a retained uncertain claim — an ATOMIC WATCH/MULTI/EXEC
++ * compare-and-set. (Audit fix: this previously used an ordinary SET, which
++ * had two unsafe paths — restoring a pre-reconciliation `expectedRaw` snapshot
++ * after another worker replaced the claim during the async reconciliation,
++ * and a GET→SET TOCTOU window in the no-snapshot creation-failure path.)
++ *
++ * Sequence (all-or-nothing; NO ordinary-SET fallback anywhere):
++ *   1. WATCH the claim key.
++ *   2. Read the current value through the PLAIN client (store-verified
++ *      pattern: the SDK rejects pre-multi reads on the transaction client).
++ *   3. Key missing → nothing to refresh; return without writing.
++ *   4. When `expectedRaw` is provided, the current raw value must equal it
++ *      EXACTLY — a stale snapshot is never restored over a newer claim.
++ *   5. Parse the current value: require phase === 'submitting' AND
++ *      owner === expectedOwner — a resolved/adopted/foreign claim is never
++ *      clobbered.
++ *   6. MULTI, then SET the SAME current raw value with expiration
++ *      now + DAILY_POST_CLAIM_TTL_SECONDS (byte-identical write: legacy
++ *      claims keep their shape; only the TTL changes).
++ *   7. EXEC.
++ *   8. null | undefined | non-array | empty EXEC result = aborted WATCH —
++ *      the claim changed between WATCH and EXEC; return without writing.
++ *   9. Mismatch paths and teardown use best-effort UNWATCH; the whole body
++ *      stays inside the existing best-effort try/catch — a refresh failure
++ *      must never overwrite a claim (worst case: retention is simply not
++ *      extended, and the 48h TTL still bounds it).
+  */
+ async function refreshRetainedClaim(
+   deps: DailyPostDeps,
+@@ -739,17 +763,51 @@ async function refreshRetainedClaim(
+   expectedRaw?: string
+ ): Promise<void> {
+   try {
+-    const raw = expectedRaw ?? (await deps.redis.get(key));
+-    if (!raw) return; // gone (TTL) — nothing to refresh
++    const tx = await deps.redis.watch(key);
++    // Plain-client read between WATCH and MULTI (verified dailyPost/store
++    // pattern; also the value EXEC's snapshot check is measured against).
++    const raw = await deps.redis.get(key);
++    if (raw === undefined || raw.length === 0) {
++      await tx.unwatch().catch(() => undefined); // best-effort teardown
++      return; // gone (TTL) — nothing to refresh
++    }
++    if (expectedRaw !== undefined && raw !== expectedRaw) {
++      // The claim was replaced (e.g. during the async reconciliation that
++      // produced this uncertain outcome) — never restore the stale snapshot.
++      await tx.unwatch().catch(() => undefined);
++      return;
++    }
+     const claim = parseClaim(raw, utcDay);
+     if (!claim || claim.phase !== 'submitting' || claim.owner !== expectedOwner) {
+-      return; // resolved or changed — do not clobber
++      // Resolved (done/unreachable), adopted, or a foreign owner's claim —
++      // do not clobber.
++      await tx.unwatch().catch(() => undefined);
++      return;
+     }
+-    await deps.redis.set(key, raw, {
++    await tx.multi();
++    await tx.set(key, raw, {
+       expiration: new Date(now + DAILY_POST_CLAIM_TTL_SECONDS * 1000),
+     });
++    let execResult: unknown;
++    try {
++      execResult = await tx.exec();
++    } catch {
++      execResult = null; // SDK may surface abort as a rejection — treat as abort
++    }
++    if (
++      execResult === null ||
++      execResult === undefined ||
++      !Array.isArray(execResult) ||
++      execResult.length === 0
++    ) {
++      // WATCH abort: the claim changed between WATCH and EXEC. No fallback
++      // write of any kind — the current claim stands untouched.
++      return;
++    }
++    // Committed: the same raw value now carries the refreshed TTL.
+   } catch {
+-    // Refresh is best-effort; the 48h TTL still bounds retention.
++    // Refresh is best-effort (unchanged behaviour): a failure here never
++    // overwrites a claim; the 48h TTL still bounds retention.
+   }
+ }
+ 
+diff --git a/src/server/dailyPost.test.ts b/src/server/dailyPost.test.ts
+index 8fadf76..1ce937c 100644
+--- a/src/server/dailyPost.test.ts
++++ b/src/server/dailyPost.test.ts
+@@ -698,3 +698,144 @@ test('reconciliation matches BOTH day and challenge (ids recur across the 34-day
+   assert.equal(result.status, 'uncertain'); // no day-matching post → retained
+   assert.equal(result.postId, null);
+ });
++
++// ================= audit fix: atomic refreshRetainedClaim ====================
++// The refresh used to be an ordinary SET with two unsafe paths: (1) restoring
++// a pre-reconciliation expectedRaw snapshot after another worker replaced the
++// claim during async reconciliation, and (2) a GET→SET TOCTOU window when no
++// snapshot was provided. Both tests are deterministic — swaps happen inside
++// instrumented mock hooks (reconciliation callback / counted GET), no sleeps.
++
++test('REFRESH FENCE A: claim replaced during reconciliation → stale expectedRaw never restored, no duplicate', async () => {
++  const redisMock = new MockRedis();
++  const reddit = new MockReddit();
++  const deps = mkDeps(reddit, redisMock);
++  const key = dailyPostClaimKey(NS, DAY0);
++
++  // Worker A's OLD stale submitting claim (the uncertain-day scenario).
++  const rawA = JSON.stringify({
++    phase: 'submitting',
++    challengeId: CH0,
++    day: DAY0,
++    postId: null,
++    at: NOW - DAILY_POST_STALE_MS - 1000,
++    owner: 'worker-A',
++  });
++  await redisMock.strings.set(key, rawA);
++
++  // Worker B's claim, installed DURING Reddit reconciliation (the reconciliation
++  // is asynchronous — B wins the day while A's outcome is being checked).
++  const rawB = JSON.stringify({
++    phase: 'submitting',
++    challengeId: CH0,
++    day: DAY0,
++    postId: null,
++    at: NOW - 1000, // newer
++    owner: 'worker-B',
++  });
++
++  // Instrument: reconciliation swaps the claim and finds no matching post.
++  let setsAfterSwap = 0;
++  const originalSet = redisMock.set.bind(redisMock);
++  reddit.getNewPosts = (_opts: {
++    subredditName?: string;
++    limit?: number;
++    pageSize?: number;
++  }) => ({
++    all: async () => {
++      await redisMock.strings.set(key, rawB); // B replaces the claim NOW
++      // count ordinary SETs attempted after the swap (fallback detector)
++      (redisMock as unknown as { set: typeof redisMock.set }).set = async (
++        k: string,
++        v: string,
++        options?: { nx?: boolean; expiration?: Date }
++      ) => {
++        if (k === key) setsAfterSwap++;
++        return originalSet(k, v, options);
++      };
++      return []; // reconciliation finds nothing
++    },
++  });
++
++  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps, reason: 'scheduler' });
++
++  // Uncertain outcome — and B's EXACT claim value stands untouched.
++  assert.equal(result.status, 'uncertain');
++  assert.equal(await redisMock.get(key), rawB, 'worker B’s exact claim must be preserved');
++  assert.equal(setsAfterSwap, 0, 'no ordinary SET may run after the swap (no stale-snapshot restore)');
++  assert.equal(redisMock.expiries.get(key), undefined, 'no TTL write touched B’s claim');
++  assert.equal(reddit.submits.length, 0, 'no replacement post was submitted');
++});
++
++test('REFRESH FENCE B: WATCH/EXEC abort in the no-snapshot failure path — no fallback SET, no recreation', async () => {
++  const redisMock = new MockRedis();
++  const reddit = new MockReddit();
++  // submitCustomPost throws → exercises refreshRetainedClaim WITHOUT expectedRaw.
++  reddit.submitCustomPost = async () => {
++    throw new Error('simulated submit failure');
++  };
++  const deps = mkDeps(reddit, redisMock);
++  const key = dailyPostClaimKey(NS, DAY0);
++
++  // The caller's own submitting claim (written by this execution before the
++  // simulated failure). Its owner token is an internally generated UUID — the
++  // hook identifies it by phase, which is unambiguous in this flow.
++  let rawC = '';
++  // Worker B's claim, swapped in AFTER the refresh's WATCH-time read and
++  // BEFORE EXEC — the exact WATCH/EXEC race window.
++  const rawB = JSON.stringify({
++    phase: 'submitting',
++    challengeId: CH0,
++    day: DAY0,
++    postId: null,
++    at: NOW - 500,
++    owner: 'worker-B',
++  });
++
++  // Count plain-client GETs of the claim key. The refresh's read is the third
++  // (1: initial loop read — missing; 2: fence read for the pre-submit→submitting
++  // transition; 3: the refresh's read after WATCH). On GET 3, return the
++  // caller's claim but swap the STORED value to B's immediately after the read.
++  let gets = 0;
++  let setsAfterSwap = 0;
++  let expiryBeforeSwap: number | undefined;
++  const originalGet = redisMock.get.bind(redisMock);
++  const originalSet = redisMock.set.bind(redisMock);
++  (redisMock as unknown as { get: typeof redisMock.get }).get = async (k: string) => {
++    const v = await originalGet(k);
++    if (k === key) {
++      gets++;
++      if (gets === 3 && v && v.includes('"submitting"')) {
++        rawC = v;
++        // swap AFTER the read, BEFORE MULTI/EXEC (deterministic hook)
++        redisMock.strings.set(key, rawB);
++        expiryBeforeSwap = redisMock.expiries.get(key); // caller's own earlier write
++        (redisMock as unknown as { set: typeof redisMock.set }).set = async (
++          sk: string,
++          sv: string,
++          options?: { nx?: boolean; expiration?: Date }
++        ) => {
++          if (sk === key) setsAfterSwap++;
++          return originalSet(sk, sv, options);
++        };
++      }
++    }
++    return v;
++  };
++
++  const result = await ensureDailyPostForUtcDay(DAY0, { now: NOW, deps, reason: 'scheduler' });
++
++  // The refresh's EXEC must have aborted (stored ≠ WATCH snapshot) with NO
++  // ordinary-SET fallback: B's exact claim remains, no TTL write touched it.
++  assert.equal(gets >= 3, true, 'hook must have fired on the refresh’s read');
++  assert.ok(rawC.length > 0);
++  assert.equal(await redisMock.get(key), rawB, 'worker B’s exact claim must be preserved');
++  assert.equal(setsAfterSwap, 0, 'no fallback ordinary SET after the WATCH abort');
++  assert.equal(
++    redisMock.expiries.get(key),
++    expiryBeforeSwap,
++    'no TTL write after the swap (the refresh never re-armed B’s claim)'
++  );
++  assert.equal(result.status, 'uncertain');
++  assert.equal(reddit.submits.length, 0, 'no replacement post was submitted');
++});
+-- 
+2.39.5
+
