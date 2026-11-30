@@ -1,0 +1,829 @@
+From 7ca451c1f0c27a0293c092995e3b23ca85473649 Mon Sep 17 00:00:00 2001
+From: timmyspurs12 <196032606+timmyspurs12@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 11:08:04 +0000
+Subject: [PATCH] Truthful challenge-day stamping: previous-day posts can no
+ longer masquerade as today's challenge
+
+Playtest 2026-11-30 report: after installing v0.0.3.8, the app showed the
+first day's session again and re-measuring 'brought back' the old attempt.
+
+Root cause (read-only diagnosis, no live data touched): every post
+permanently embeds its own challenge (postData.challengeId, Stage-2 design).
+The day-1 post (created by v0.0.1 on 2026-11-26 with {challengeId:
+'earth-circumference-v1', v:1}) therefore replays the day-1 session when
+reopened: /api/state finds the live day-1 done/submission keys (35-day TTL),
+shows the old reveal, and re-submitting returns the old record via the
+idempotency fast path. The defect that made this look broken: every screen
+(splash meta, game header, reveal postmark, share text) stamped the LIVE
+clock date, so a previous day's post was indistinguishable from a fresh
+daily challenge.
+
+Fix (smallest safe correction):
+- /api/state now returns day (the post's challenge's own UTC day:
+  postData.day when present, calendar-valid, <= today and rotation-
+  consistent; otherwise inferred via mostRecentScheduledDayFor for legacy
+  day-less posts) and today (server UTC day) plus a diagnostic log line
+  [rangefinder:state] post=... challenge=... source=postData|fallback
+  day=... today=... that distinguishes 'an old post was opened' from
+  'postData not round-tripping at runtime'.
+- Client stamps the challenge's day everywhere it previously stamped the
+  live clock (splash, game header, ChallengeCard kick, reveal postmark,
+  share text), marks previous-day posts 'PRIOR CHALLENGE' with a notice,
+  and leaves late-play behavior untouched. Same-day draft recovery is
+  preserved (draft keys and draft restore unchanged).
+- challengeIdSource/refactor: resolveChallenge delegates to one predicate;
+  behavior pinned by tests.
+
+Regression tests: new src/server/challenge.test.ts (23 cases) pins the
+rotation mapping (incl. 2026-11-30 -> everest-height-v1), legacy-day
+inference, postData.day precedence/rejection rules, and id-source
+diagnostics. test:unit now includes it: 101/101. Battery: typecheck 0,
+lint 0, scoring spec 18/18, harness 8/8, build OK, audit:bundle OK.
+
+Co-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>
+---
+ docs/PLAYTEST-RUNBOOK.md                |  60 ++++++++
+ package.json                            |   2 +-
+ src/client/components/ChallengeCard.tsx |  18 ++-
+ src/client/components/ResultReveal.tsx  |   9 +-
+ src/client/components/ShareSheet.tsx    |   8 +-
+ src/client/game.tsx                     |  29 +++-
+ src/client/splash.tsx                   |  29 +++-
+ src/server/challenge.test.ts            | 184 ++++++++++++++++++++++++
+ src/server/challenge.ts                 |  86 ++++++++++-
+ src/server/routes/api.ts                |  18 ++-
+ src/shared/api.ts                       |  18 +++
+ 11 files changed, 442 insertions(+), 19 deletions(-)
+ create mode 100644 src/server/challenge.test.ts
+
+diff --git a/docs/PLAYTEST-RUNBOOK.md b/docs/PLAYTEST-RUNBOOK.md
+index 2fb400228de731003760349937937891eb61e0e0..0e1d01a0c5a2d53bed26dfea6b0c42e0f50a988e 100644
+--- a/docs/PLAYTEST-RUNBOOK.md
++++ b/docs/PLAYTEST-RUNBOOK.md
+@@ -787,6 +787,66 @@ re-armed (TTL refreshed) on every encounter, so retention only extends.
+ - Unknown/mismatched or unparseable claim shapes are also retained as
+   uncertain (never silently cleared).
+ 
++## D4. Stale session / previous-day challenge restored (diagnosed 2026-11-30)
++
++**Reported:** after installing v0.0.3.8 on 2026-11-30, the app showed the
++first day's session/prediction again; measuring again "brought back" the old
++attempt instead of behaving like a fresh daily challenge.
++
++**Root cause (code-verified, no data was modified during diagnosis):**
++- Every post permanently embeds the challenge it was created with
++  (`postData.challengeId` — Stage-2 design: challenge identity independent of
++  publication time). The day-1 post was created by v0.0.1 with
++  `{challengeId: 'earth-circumference-v1', v: 1}` — so that post IS, and stays,
++  the 2026-11-26 challenge.
++- The player's day-1 keys (`challenge:earth-circumference-v1:done:{userId}`,
++  the submission hash field, the daily-scores member) carry a 35-day TTL, so
++  the day-1 session is still live when the old post is reopened. `/api/state`
++  faithfully returns it: with a submission → the old result/reveal; with only
++  a draft → the old range restored into the dials. Re-measuring and submitting
++  there hits the idempotency fast path and returns the day-1 record
++  (`alreadySubmitted: true`) — the new measurement is never scored. All
++  correct per-post behavior — but indistinguishable from a broken fresh daily.
++- **The defect that made this look like a bug:** every screen (splash meta,
++  game header, reveal postmark, share text) stamped the LIVE clock date
++  ("DAILY SURVEY · NOV 30") on ANY post. A previous day's post masqueraded as
++  today's challenge.
++
++**Fixed (smallest safe correction):** `/api/state` now returns
++`day` (the post's challenge's own UTC day — `postData.day` when present and
++rotation-consistent, otherwise inferred from the rotation for legacy day-less
++posts) and `today` (the server's UTC day). The client stamps `day` everywhere
++it previously stamped the live clock, shows "PRIOR CHALLENGE · <DAY>" and a
++"viewing the <DAY> challenge" notice when `day !== today`, and only the
++day-accurate label reaches the reveal postmark and share text. Same-day draft
++recovery is untouched (drafts remain `challenge:{id}:draft:{userId}`; a draft
++for the opened challenge still restores).
++
++**Read-only diagnosis procedure:**
++1. Open r/<sub>/new — is there a post created at the install timestamp
++   (2026-11-30) or 00:05 UTC? The cron (`5 0 * * *`) first fires 00:05 UTC
++   AFTER upload; on install day the INSTALL trigger creates the day's post —
++   successful app install and successful scheduled posting are different
++   events.
++2. Watch the server logs (§7) while opening the post in question. The new
++   line `[rangefinder:state] post=t3_… challenge=… source=… day=… today=…`
++   says exactly which challenge the post serves and where the id came from:
++   - `source=postData day=2026-11-26` (or any past day) → a previous day's
++     post was opened; the replayed session is that post's own, by design.
++   - `source=postData challenge=everest-height-v1 day=2026-11-30` on the
++     newest post → today's post exists and is healthy; the fresh session is
++     there.
++   - `source=fallback` on a NEWLY CREATED post → postData is not
++     round-tripping at runtime (platform issue) — stop, capture logs, do not
++     create more posts.
++3. Do NOT click the moderator menu item as a diagnostic: it is an ensure-flow
++   and may create today's post (at-most-once). Use it only AFTER diagnosis if
++   step 1 shows today's post is genuinely missing — that is its sanctioned
++   recovery path (no override needed unless it reports UNCERTAIN).
++4. Nothing was deleted or reset during diagnosis: drafts, done keys,
++   submissions and scores are untouched; the day-1 keys expire naturally
++   (35-day TTL).
++
+ ## E. Results record (fill in during/after the session)
+ 
+ ```
+diff --git a/package.json b/package.json
+index 371004e0febcba41d2dbced18929ef30ace2f6ea..d1fdb0dff1379a76e3227f530ffa2b6a2402fb6e 100644
+--- a/package.json
++++ b/package.json
+@@ -8,7 +8,7 @@
+     "build": "vite build",
+     "dev": "devvit playtest",
+     "typecheck": "tsc --build",
+-    "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test src/server/scoring.test.ts src/server/store.test.ts src/server/record.test.ts src/shared/preview.test.ts src/shared/tiers.test.ts src/server/dailyPost.test.ts",
++    "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test src/server/challenge.test.ts src/server/scoring.test.ts src/server/store.test.ts src/server/record.test.ts src/shared/preview.test.ts src/shared/tiers.test.ts src/server/dailyPost.test.ts",
+     "test:spec": "node --test spec/scoring.test.cjs",
+     "test": "npm run test:spec && npm run test:unit && npm run test:harness && npm run audit:bundle",
+     "lint": "eslint 'src/**/*.{ts,tsx}'",
+diff --git a/src/client/components/ChallengeCard.tsx b/src/client/components/ChallengeCard.tsx
+index 0853fe2d62ed0e9bc49dd9cf0940bd479603fe59..b891d7151e1de495cf6dcfe1714fb00ab855fba8 100644
+--- a/src/client/components/ChallengeCard.tsx
++++ b/src/client/components/ChallengeCard.tsx
+@@ -1,6 +1,6 @@
+ import { useState } from 'react';
+ import { formatQuantity } from '../../shared/api';
+-import type { ChallengePublic } from '../../shared/api';
++import type { ChallengePublic, DateStamp } from '../../shared/api';
+ import {
+   caughtScorePreview,
+   formatPreviewPoints,
+@@ -15,6 +15,8 @@ type ChallengeCardProps = {
+   u: number;
+   disabled: boolean;
+   onChange: (l: number, u: number) => void;
++  /** Server-derived challenge-day stamp; when stale the kick says whose day it is. */
++  dateStamp?: DateStamp | undefined;
+ };
+ 
+ type Editing = 'lower' | 'upper' | null;
+@@ -26,7 +28,14 @@ type Editing = 'lower' | 'upper' | null;
+  * module; no miss-side information exists anywhere in this component).
+  * Values stay in log10 space internally; displayed quantities are physical.
+  */
+-export const ChallengeCard = ({ challenge, l, u, disabled, onChange }: ChallengeCardProps) => {
++export const ChallengeCard = ({
++  challenge,
++  l,
++  u,
++  disabled,
++  onChange,
++  dateStamp,
++}: ChallengeCardProps) => {
+   const [editing, setEditing] = useState<Editing>(null);
+   const [draft, setDraft] = useState('');
+   const [invalid, setInvalid] = useState<string | null>(null);
+@@ -89,7 +98,10 @@ export const ChallengeCard = ({ challenge, l, u, disabled, onChange }: Challenge
+       <header className="rf-g-top">
+         <div style={{ minWidth: 0 }}>
+           <p className="rf-kick" style={{ margin: 0 }}>
+-            Today’s measurement · log scale {challenge.minLabel}–{challenge.maxLabel}
++            {dateStamp?.stale
++              ? `The ${dateStamp.label} measurement`
++              : 'Today’s measurement'}{' '}
++            · log scale {challenge.minLabel}–{challenge.maxLabel}
+           </p>
+           <h2 className="rf-q">{challenge.prompt}</h2>
+         </div>
+diff --git a/src/client/components/ResultReveal.tsx b/src/client/components/ResultReveal.tsx
+index 8fd5b5dd13a8c411a75231179512be489f1ae86a..55ee523a223bb7caf07413817d2f79bf688d92b3 100644
+--- a/src/client/components/ResultReveal.tsx
++++ b/src/client/components/ResultReveal.tsx
+@@ -1,6 +1,6 @@
+ import { useEffect, useRef, useState } from 'react';
+ import { formatQuantity } from '../../shared/api';
+-import type { ChallengePublic, ScoreRecord, StateResponse } from '../../shared/api';
++import type { ChallengePublic, DateStamp, ScoreRecord, StateResponse } from '../../shared/api';
+ import { formatUtcDayLabel } from '../../shared/dayKey';
+ import { NEAR_MISS_DECADES, tierFor, verdictLine } from '../../shared/tiers';
+ 
+@@ -10,6 +10,8 @@ type ResultRevealProps = {
+   alreadySubmitted: boolean;
+   /** Real daily stats from /api/state — rendered only when actually present. */
+   daily?: StateResponse['daily'];
++  /** Server-derived challenge-day stamp — the postmark dates the CHALLENGE, not the clock. */
++  dateStamp?: DateStamp | undefined;
+   /** Opens the share sheet (Stage 3.7). */
+   onShare?: () => void;
+ };
+@@ -30,6 +32,7 @@ export const ResultReveal = ({
+   result,
+   alreadySubmitted,
+   daily,
++  dateStamp,
+   onShare,
+ }: ResultRevealProps) => {
+   const span = challenge.domain.b - challenge.domain.a;
+@@ -145,7 +148,9 @@ export const ResultReveal = ({
+     missDistanceDecades: missDistance,
+   });
+   const isStory = phase === 'story';
+-  const date = formatUtcDayLabel();
++  // The postmark dates the CHALLENGE the result belongs to (server-derived),
++  // never the live clock — sharing/viewing an old post must not print today's date.
++  const date = dateStamp ? dateStamp.label : formatUtcDayLabel();
+ 
+   // Countdown to the next UTC challenge (single date source: UTC arithmetic,
+   // same convention as shared/dayKey). Ticks only once the story is visible.
+diff --git a/src/client/components/ShareSheet.tsx b/src/client/components/ShareSheet.tsx
+index 3d5d3f6929bf57f34fd4e09706be739c920025de..cdef4926f165d5ef94b7de32ff1e09c80f3b9bcb 100644
+--- a/src/client/components/ShareSheet.tsx
++++ b/src/client/components/ShareSheet.tsx
+@@ -1,5 +1,5 @@
+ import { useEffect, useRef, useState } from 'react';
+-import type { ChallengePublic, ScoreRecord, StateResponse } from '../../shared/api';
++import type { ChallengePublic, DateStamp, ScoreRecord, StateResponse } from '../../shared/api';
+ import { buildShareText } from '../../shared/shareText';
+ import { formatUtcDayLabel } from '../../shared/dayKey';
+ 
+@@ -7,6 +7,8 @@ type ShareSheetProps = {
+   challenge: ChallengePublic;
+   result: ScoreRecord;
+   daily?: StateResponse['daily'];
++  /** Server-derived challenge-day stamp — shared text dates the CHALLENGE, not the clock. */
++  dateStamp?: DateStamp | undefined;
+   onClose: () => void;
+ };
+ 
+@@ -17,10 +19,10 @@ type ShareSheetProps = {
+  * card text always remains available for manual paste). Never contains the
+  * answer or any direction/miss-distance information.
+  */
+-export const ShareSheet = ({ challenge, result, daily, onClose }: ShareSheetProps) => {
++export const ShareSheet = ({ challenge, result, daily, dateStamp, onClose }: ShareSheetProps) => {
+   const text = buildShareText({
+     challengeLabel: challenge.prompt.replace(/\?$/, ''),
+-    dayLabel: formatUtcDayLabel(),
++    dayLabel: dateStamp ? dateStamp.label : formatUtcDayLabel(),
+     caught: result.caught,
+     score: result.S,
+     width: result.u - result.l,
+diff --git a/src/client/game.tsx b/src/client/game.tsx
+index c13cb55945491a8188b341bb6ed04610170f960a..c5a84f46a9675a76cc3e38f5e423ec2f3adc2ad2 100644
+--- a/src/client/game.tsx
++++ b/src/client/game.tsx
+@@ -5,6 +5,7 @@ import { StrictMode } from 'react';
+ import { createRoot } from 'react-dom/client';
+ import type {
+   ChallengePublic,
++  DateStamp,
+   ErrorResponse,
+   ScoreRecord,
+   StateResponse,
+@@ -26,6 +27,8 @@ type GameMode = {
+   l: number;
+   u: number;
+   message: string | null;
++  /** The challenge's own day stamp (server-derived) — never the live clock. */
++  stamp: DateStamp | null;
+ };
+ 
+ const DEFAULT_VIEW = { l: 3.0, u: 5.0 }; // centred, wide start (never leaks the answer)
+@@ -57,6 +60,7 @@ export const App = () => {
+     l: DEFAULT_VIEW.l,
+     u: DEFAULT_VIEW.u,
+     message: null,
++    stamp: null,
+   });
+   const draftTimer = useRef<number | null>(null);
+   const dirtyRef = useRef(false);
+@@ -75,6 +79,15 @@ export const App = () => {
+           l: restored.l,
+           u: restored.u,
+           message: null,
++          // Truthful date stamp (playtest fix): the challenge's own day from
++          // the server — a previous day's post shows ITS day and a notice,
++          // never a live-clock date masquerading as a fresh daily challenge.
++          stamp: {
++            label: data.day
++              ? formatUtcDayLabel(Date.parse(data.day))
++              : formatUtcDayLabel(Date.parse(data.today)),
++            stale: data.day !== null && data.day !== data.today,
++          },
+         });
+         setDaily(data.daily);
+       } catch (err) {
+@@ -252,9 +265,18 @@ export const App = () => {
+     <header className="rf-nameplate">
+       <span className="rf-brand">RANGEFINDER</span>
+       <span className="rf-rule" aria-hidden="true" />
+-      <span className="rf-meta">{formatUtcDayLabel()}</span>
++      <span className="rf-meta">
++        {mode.stamp ? mode.stamp.label : formatUtcDayLabel()}
++      </span>
+     </header>
+   );
++  const staleNotice =
++    mode.stamp && mode.stamp.stale ? (
++      <div className="rf-hint" style={{ textAlign: 'center' }}>
++        You’re viewing the {mode.stamp.label} challenge — today’s challenge is the newest post in
++        the subreddit.
++      </div>
++    ) : null;
+ 
+   if (mode.phase === 'result' && mode.result) {
+     return (
+@@ -264,11 +286,13 @@ export const App = () => {
+         <span className="rf-screw bl" aria-hidden="true" />
+         <span className="rf-screw br" aria-hidden="true" />
+         {header}
++        {staleNotice}
+         <ResultReveal
+           challenge={mode.challenge}
+           result={mode.result}
+           alreadySubmitted={mode.alreadySubmitted}
+           daily={daily}
++          dateStamp={mode.stamp ?? undefined}
+           onShare={() => setShareOpen(true)}
+         />
+         <div className="rf-hint" style={{ textAlign: 'center' }}>
+@@ -280,6 +304,7 @@ export const App = () => {
+             challenge={mode.challenge}
+             result={mode.result}
+             daily={daily}
++            dateStamp={mode.stamp ?? undefined}
+             onClose={() => setShareOpen(false)}
+           />
+         ) : null}
+@@ -294,12 +319,14 @@ export const App = () => {
+       <span className="rf-screw bl" aria-hidden="true" />
+       <span className="rf-screw br" aria-hidden="true" />
+       {header}
++      {staleNotice}
+       <ChallengeCard
+         challenge={mode.challenge}
+         l={mode.l}
+         u={mode.u}
+         disabled={mode.phase === 'submitting'}
+         onChange={onDialChange}
++        dateStamp={mode.stamp ?? undefined}
+       />
+       {mode.phase === 'failed' && mode.message ? (
+         <div
+diff --git a/src/client/splash.tsx b/src/client/splash.tsx
+index 9c6089e4e75d19d404a496892eb758b6e31b8028..8b06007f3ce1cbae273b073323c24ad4146063a4 100644
+--- a/src/client/splash.tsx
++++ b/src/client/splash.tsx
+@@ -4,7 +4,7 @@ import { context, requestExpandedMode } from '@devvit/web/client';
+ import { useEffect, useState } from 'react';
+ import { StrictMode } from 'react';
+ import { createRoot } from 'react-dom/client';
+-import type { ChallengePublic, StateResponse } from '../shared/api';
++import type { ChallengePublic, DateStamp, StateResponse } from '../shared/api';
+ import { formatUtcDayLabel } from '../shared/dayKey';
+ import { GhostTutorial } from './components/GhostTutorial';
+ import { InstrumentPlate } from './components/InstrumentPlate';
+@@ -20,6 +20,9 @@ import { InstrumentPlate } from './components/InstrumentPlate';
+ export const Splash = () => {
+   const [challenge, setChallenge] = useState<ChallengePublic | null>(null);
+   const [players, setPlayers] = useState<number | null>(null);
++  // Truthful date stamp (playtest fix): the CHALLENGE's own day, never the
++  // live clock — a previous day's post must never look like a fresh daily.
++  const [stamp, setStamp] = useState<DateStamp | null>(null);
+ 
+   useEffect(() => {
+     let alive = true;
+@@ -32,6 +35,10 @@ export const Splash = () => {
+           setChallenge(data.challenge);
+           // Real daily count only (Stage 3.7) — omitted entirely when absent.
+           if (data.daily && data.daily.players > 0) setPlayers(data.daily.players);
++          const label = data.day
++            ? formatUtcDayLabel(Date.parse(data.day))
++            : formatUtcDayLabel(Date.parse(data.today));
++          setStamp({ label, stale: data.day !== null && data.day !== data.today });
+         }
+       })
+       .catch(() => {
+@@ -42,7 +49,13 @@ export const Splash = () => {
+     };
+   }, []);
+ 
+-  const today = formatUtcDayLabel();
++  // Pre-load (stamp null): the live clock as before. Once loaded: the
++  // challenge's own day — "today" for the current challenge, the post's day
++  // for a previous day's post (marked as prior, never as a fresh daily).
++  const stampLabel = stamp
++    ? stamp.label
++    : formatUtcDayLabel();
++  const today = stampLabel;
+   const prompt = challenge?.prompt ?? 'How close can you get to the truth?';
+   // The Devvit context is only populated inside the Reddit WebView; degrade
+   // gracefully (no personalization, generic footnote) wherever it is absent.
+@@ -66,7 +79,7 @@ export const Splash = () => {
+         <span className="rf-rule" aria-hidden="true" />
+         <span className="rf-meta">
+           <span className="rf-meta-full">
+-            DAILY SURVEY · {today}
++            {stamp?.stale ? 'PRIOR CHALLENGE' : 'DAILY SURVEY'} · {today}
+             {players !== null ? (
+               <>
+                 {' '}
+@@ -80,7 +93,9 @@ export const Splash = () => {
+ 
+       <span className="rf-kick">
+         {challenge
+-          ? `Today’s measurement · log scale ${challenge.minLabel}–${challenge.maxLabel}`
++          ? `${
++              stamp?.stale ? `The ${today} measurement` : 'Today’s measurement'
++            } · log scale ${challenge.minLabel}–${challenge.maxLabel}`
+           : 'Today’s measurement'}
+       </span>
+ 
+@@ -100,6 +115,12 @@ export const Splash = () => {
+         <div className="rf-footnote">
+           {username ? `Sighting in as ${username}` : 'You’re about to make an estimate'}
+         </div>
++        {stamp?.stale ? (
++          <div className="rf-footnote" style={{ marginTop: 6 }}>
++            You’re viewing the {today} challenge — today’s challenge is the newest post in the
++            subreddit.
++          </div>
++        ) : null}
+       </div>
+     </div>
+   );
+diff --git a/src/server/challenge.test.ts b/src/server/challenge.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..03af7aacd8b1ee25a5211281caf62d50f569be71
+--- /dev/null
++++ b/src/server/challenge.test.ts
+@@ -0,0 +1,184 @@
++// Unit tests for the challenge module's PURE functions — the rotation mapping
++// and the truthful challenge-day resolution added after the 2026-11-30
++// playtest report ("previous day's session restored instead of a fresh daily
++// challenge").
++//
++// Root cause the fix addresses: every post permanently embeds the challenge it
++// was created with (postData.challengeId — Stage 2 design), while the client
++// stamped every screen with the LIVE clock date. A previous day's post
++// therefore replayed that day's session while looking like a fresh daily.
++// resolveChallengeDay() gives the server a truthful day for each post so the
++// client can stamp the CHALLENGE's day and mark previous-day posts.
++//
++// HONEST SCOPE NOTE: pure-function tests only — the context-dependent wiring
++// (context.postData in /api/state) is covered by the playtest log line
++// `[rangefinder:state] post=… challenge=… source=… day=… today=…`.
++
++import assert from 'node:assert/strict';
++import { describe, it } from 'node:test';
++
++import {
++  CHALLENGE_ROTATION,
++  challengeIdSource,
++  mostRecentScheduledDayFor,
++  resolveChallenge,
++  resolveChallengeDay,
++  scheduledChallengeIdFor,
++} from './challenge.ts';
++
++describe('rotation mapping (pinned)', () => {
++  it('maps the rotation epoch 2026-11-26 to earth-circumference-v1 (index 0)', () => {
++    assert.equal(scheduledChallengeIdFor('2026-11-26'), 'earth-circumference-v1');
++  });
++
++  it('maps 2026-11-27 to burj-khalifa-height-v1 (index 1)', () => {
++    assert.equal(scheduledChallengeIdFor('2026-11-27'), 'burj-khalifa-height-v1');
++  });
++
++  it('maps 2026-11-30 (the playtest report day) to everest-height-v1 (index 4)', () => {
++    assert.equal(scheduledChallengeIdFor('2026-11-30'), 'everest-height-v1');
++  });
++
++  it('wraps the 34-day cycle: epoch+34 days maps back to earth-circumference-v1', () => {
++    assert.equal(CHALLENGE_ROTATION.length, 34);
++    assert.equal(scheduledChallengeIdFor('2026-12-30'), 'earth-circumference-v1');
++  });
++});
++
++describe('mostRecentScheduledDayFor (legacy day-less posts)', () => {
++  it('returns the epoch day for the epoch challenge seen 4 days later', () => {
++    // The day-1 post (earth-circumference-v1, created 2026-11-26 by v0.0.1
++    // with no postData.day) opened on 2026-11-30 must stamp NOV 26 — not the
++    // live clock's NOV 30 (the playtest root cause).
++    assert.equal(mostRecentScheduledDayFor('earth-circumference-v1', '2026-11-30'), '2026-11-26');
++  });
++
++  it('returns today itself when the challenge IS today’s scheduled challenge', () => {
++    assert.equal(mostRecentScheduledDayFor('everest-height-v1', '2026-11-30'), '2026-11-30');
++  });
++
++  it('returns the most recent day for a mid-cycle challenge', () => {
++    // moon-landing-year-v1 is index 2 → scheduled 2026-11-28.
++    assert.equal(mostRecentScheduledDayFor('moon-landing-year-v1', '2026-11-30'), '2026-11-28');
++  });
++
++  it('finds the previous cycle occurrence for a challenge not seen this cycle', () => {
++    // 2026-12-03 is index 7 (canada-census); earth (index 0) was 7 days earlier.
++    assert.equal(mostRecentScheduledDayFor('earth-circumference-v1', '2026-12-03'), '2026-11-26');
++  });
++
++  it('recognises the recurrence when a new cycle has begun', () => {
++    assert.equal(mostRecentScheduledDayFor('earth-circumference-v1', '2026-12-30'), '2026-12-30');
++  });
++
++  it('returns null for an id outside the rotation', () => {
++    assert.equal(mostRecentScheduledDayFor('not-a-challenge', '2026-11-30'), null);
++  });
++
++  it('returns null when today precedes the rotation epoch', () => {
++    assert.equal(mostRecentScheduledDayFor('earth-circumference-v1', '2026-11-20'), null);
++  });
++
++  it('returns null for a malformed todayIso', () => {
++    assert.equal(mostRecentScheduledDayFor('earth-circumference-v1', '30/11/2026'), null);
++  });
++});
++
++describe('resolveChallengeDay (truthful post-day stamp)', () => {
++  it('trusts postData.day when it matches the resolved challenge under the rotation', () => {
++    // A v0.0.3.x daily-pipeline post: day written at creation, always consistent.
++    assert.equal(
++      resolveChallengeDay(
++        { challengeId: 'everest-height-v1', day: '2026-11-30', v: 1 },
++        'everest-height-v1',
++        '2026-11-30'
++      ),
++      '2026-11-30'
++    );
++  });
++
++  it('trusts an older consistent postData.day (previous day’s post keeps its day)', () => {
++    assert.equal(
++      resolveChallengeDay(
++        { challengeId: 'burj-khalifa-height-v1', day: '2026-11-27', v: 1 },
++        'burj-khalifa-height-v1',
++        '2026-11-30'
++      ),
++      '2026-11-27'
++    );
++  });
++
++  it('rejects an inconsistent postData.day and falls back to rotation inference', () => {
++    // A hand-crafted/mismatched stamp must not make an old post look current.
++    assert.equal(
++      resolveChallengeDay(
++        { challengeId: 'earth-circumference-v1', day: '2026-11-30', v: 1 },
++        'earth-circumference-v1',
++        '2026-11-30'
++      ),
++      '2026-11-26'
++    );
++  });
++
++  it('rejects a future postData.day (clock-skew garbage) and infers instead', () => {
++    assert.equal(
++      resolveChallengeDay(
++        { challengeId: 'everest-height-v1', day: '2026-12-05', v: 1 },
++        'everest-height-v1',
++        '2026-11-30'
++      ),
++      '2026-11-30'
++    );
++  });
++
++  it('rejects malformed postData.day values (rollover dates included)', () => {
++    for (const bad of ['Nov 30', '2026-13-40', '2026-02-30', '20261130', '']) {
++      assert.equal(
++        resolveChallengeDay({ challengeId: 'everest-height-v1', day: bad }, 'everest-height-v1', '2026-11-30'),
++        '2026-11-30',
++        `bad day value: ${JSON.stringify(bad)}`
++      );
++    }
++  });
++
++  it('infers the day for the legacy v0.0.1 post shape ({challengeId, v} — no day)', () => {
++    // The exact day-1 post in the playtest report.
++    assert.equal(
++      resolveChallengeDay(
++        { challengeId: 'earth-circumference-v1', v: 1 },
++        'earth-circumference-v1',
++        '2026-11-30'
++      ),
++      '2026-11-26'
++    );
++  });
++
++  it('returns null when nothing is inferable (unknown challenge, no day)', () => {
++    assert.equal(resolveChallengeDay({}, 'not-a-challenge', '2026-11-30'), null);
++    assert.equal(resolveChallengeDay(undefined, 'earth-circumference-v1', '2026-11-20'), null);
++  });
++});
++
++describe('challengeIdSource (playtest diagnostics)', () => {
++  it("reports 'postData' when the post embeds a known challenge", () => {
++    assert.equal(challengeIdSource({ challengeId: 'everest-height-v1', v: 1 }), 'postData');
++  });
++
++  it("reports 'fallback' for absent postData or altered/unknown ids", () => {
++    assert.equal(challengeIdSource(undefined), 'fallback');
++    assert.equal(challengeIdSource({}), 'fallback');
++    assert.equal(challengeIdSource({ challengeId: 'bogus-id' }), 'fallback');
++    assert.equal(challengeIdSource({ challengeId: 42 }), 'fallback');
++  });
++});
++
++describe('resolveChallenge (behavior pinned during the diagnostics refactor)', () => {
++  it('serves the post’s embedded challenge when the id is known', () => {
++    assert.equal(resolveChallenge({ challengeId: 'burj-khalifa-height-v1' }).id, 'burj-khalifa-height-v1');
++  });
++
++  it('falls back to the default challenge for absent/unknown ids', () => {
++    assert.equal(resolveChallenge(undefined).id, 'earth-circumference-v1');
++    assert.equal(resolveChallenge({ challengeId: 'bogus-id' }).id, 'earth-circumference-v1');
++  });
++});
+diff --git a/src/server/challenge.ts b/src/server/challenge.ts
+index 291433b588baba9f25c0212c04e5266a62cd88b3..3e8b180fcf4585d88575b9f4c570aae38617a196 100644
+--- a/src/server/challenge.ts
++++ b/src/server/challenge.ts
+@@ -553,7 +553,38 @@ export function scheduledChallengeIdFor(isoDay: string): string {
+   return CHALLENGE_ROTATION[idx]!;
+ }
+ 
+-type PostDataLike = { challengeId?: unknown } | undefined;
++type PostDataLike = { challengeId?: unknown; day?: unknown } | undefined;
++
++const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
++const DAY_MS = 24 * 3600 * 1000;
++
++/**
++ * Parses a strict calendar ISO day ('YYYY-MM-DD') to a whole-day UTC number.
++ * Rejects garbage that Date.UTC would silently roll over (2026-13-40 etc.) by
++ * round-tripping through toISOString. Returns null for anything that is not a
++ * real calendar day.
++ */
++function utcDayNumber(iso: string): number | null {
++  if (!ISO_DAY_RE.test(iso)) return null;
++  const [y, m, d] = iso.split('-').map(Number) as [number, number, number];
++  const n = Date.UTC(y, m - 1, d) / DAY_MS;
++  if (!Number.isFinite(n)) return null;
++  // Round-trip: rejects 2026-02-30, 2026-13-01, and other rollover dates.
++  return new Date(n * DAY_MS).toISOString().slice(0, 10) === iso ? n : null;
++}
++
++/**
++ * Where a post's challenge id came from. 'postData' = the post embeds a known
++ * challenge; 'fallback' = postData is absent/altered and the DEFAULT challenge
++ * is being served (playtest diagnostics: distinguishes "an old post was
++ * opened" from "postData is not round-tripping at runtime").
++ */
++export function challengeIdSource(postData: PostDataLike): 'postData' | 'fallback' {
++  const requested = postData?.challengeId;
++  return typeof requested === 'string' && CHALLENGES[requested] !== undefined
++    ? 'postData'
++    : 'fallback';
++}
+ 
+ /**
+  * Resolves the active challenge for this post. The post's own postData is the
+@@ -561,13 +592,60 @@ type PostDataLike = { challengeId?: unknown } | undefined;
+  * the default so a stale client can never score against a mismatched answer.
+  */
+ export function resolveChallenge(postData: PostDataLike): ChallengeDef {
+-  const requested = postData?.challengeId;
+-  if (typeof requested === 'string' && CHALLENGES[requested] !== undefined) {
+-    return CHALLENGES[requested]!;
++  if (challengeIdSource(postData) === 'postData') {
++    return CHALLENGES[postData!.challengeId as string]!;
+   }
+   return CHALLENGES[DEFAULT_CHALLENGE_ID]!;
+ }
+ 
++/**
++ * The most recent UTC day ≤ todayIso whose scheduled challenge is challengeId
++ * (the rotation is a fixed 34-day cycle, so this is exact for every post the
++ * daily pipeline creates). Used to date-stamp legacy posts that predate
++ * postData.day (the v0.0.1 posts embed only {challengeId, v}). Returns null
++ * for ids outside the rotation or when todayIso precedes the rotation epoch.
++ */
++export function mostRecentScheduledDayFor(challengeId: string, todayIso: string): string | null {
++  const idx = CHALLENGE_ROTATION.indexOf(challengeId);
++  if (idx === -1) return null;
++  const today = utcDayNumber(todayIso);
++  const epoch = utcDayNumber(ROTATION_EPOCH_UTC);
++  if (today === null || epoch === null || today < epoch) return null;
++  const len = CHALLENGE_ROTATION.length;
++  const todayIdx = (((today - epoch) % len) + len) % len;
++  const back = (((todayIdx - idx) % len) + len) % len;
++  return new Date((today - back) * DAY_MS).toISOString().slice(0, 10);
++}
++
++/**
++ * The UTC day the given post's challenge belongs to, for truthful date
++ * stamping (a post is and remains its own day's challenge — Stage 2).
++ * Precedence: (1) postData.day when it is a valid calendar day ≤ today AND
++ * consistent with the resolved challenge under the rotation (the daily
++ * pipeline always writes both together); (2) otherwise the most recent
++ * scheduled day for the resolved challenge (legacy day-less posts); (3) null
++ * when nothing is inferable. PLAYTEST ROOT-CAUSE NOTE (2026-11-30): without
++ * this, every screen stamped the LIVE date, so reopening a previous day's
++ * post replayed that day's session while looking like a fresh daily challenge.
++ */
++export function resolveChallengeDay(
++  postData: PostDataLike,
++  resolvedChallengeId: string,
++  todayIso: string
++): string | null {
++  const day = postData?.day;
++  if (
++    typeof day === 'string' &&
++    scheduledChallengeIdFor(day) === resolvedChallengeId &&
++    utcDayNumber(day) !== null &&
++    utcDayNumber(todayIso) !== null &&
++    (utcDayNumber(day) as number) <= (utcDayNumber(todayIso) as number)
++  ) {
++    return day;
++  }
++  return mostRecentScheduledDayFor(resolvedChallengeId, todayIso);
++}
++
+ /** Resolves the challenge from the current Devvit post context. */
+ export function activeChallenge(): ChallengeDef {
+   return resolveChallenge(context.postData);
+diff --git a/src/server/routes/api.ts b/src/server/routes/api.ts
+index b16aa148ff073b769b8ff63e0b5f6fe87e755fbe..3d76c94e5300a828a87b236ce27de2b339bc8833 100644
+--- a/src/server/routes/api.ts
++++ b/src/server/routes/api.ts
+@@ -9,8 +9,9 @@ import type {
+   SubmitRequest,
+   SubmitResponse,
+ } from '../../shared/api';
+-import { activeChallenge, toPublic } from '../challenge';
++import { activeChallenge, challengeIdSource, resolveChallengeDay, toPublic } from '../challenge';
+ import type { ChallengeDef } from '../challenge';
++import { utcDayKey } from '../../shared/dayKey';
+ import { validateInterval } from '../scoring';
+ import { buildRecord } from '../record';
+ import {
+@@ -62,6 +63,19 @@ api.get('/state', async (c) => {
+   const challenge = activeChallenge();
+   const loggedIn = typeof userId === 'string' && userId.length > 0;
+ 
++  // PLAYTEST DIAGNOSTIC (2026-11-30 stale-session report): one line that says
++  // exactly which challenge this post serves, where the id came from, and
++  // which day it belongs to. source=fallback on a freshly created post would
++  // mean postData is not round-tripping at runtime (platform issue);
++  // source=postData with an old day simply means a previous day's post was
++  // opened (its own session legitimately replays).
++  const todayIso = utcDayKey();
++  const source = challengeIdSource(context.postData);
++  const challengeDay = resolveChallengeDay(context.postData, challenge.id, todayIso);
++  console.log(
++    `[rangefinder:state] post=${postId} challenge=${challenge.id} source=${source} day=${challengeDay ?? 'unknown'} today=${todayIso}`
++  );
++
+   let result: ScoreRecord | null = null;
+   let draft: { l: number; u: number } | null = null;
+   if (loggedIn) {
+@@ -97,6 +111,8 @@ api.get('/state', async (c) => {
+     submitted: result !== null,
+     result,
+     draft,
++    day: challengeDay,
++    today: todayIso,
+     daily,
+   });
+ });
+diff --git a/src/shared/api.ts b/src/shared/api.ts
+index 054f700a6324daccc248604e13bbe4622a98d9bb..38ea181848d357bd0f37256389d855134fb77a06 100644
+--- a/src/shared/api.ts
++++ b/src/shared/api.ts
+@@ -33,6 +33,16 @@ export type StateResponse = {
+   submitted: boolean;
+   result: ScoreRecord | null;
+   draft: { l: number; u: number } | null;
++  /**
++   * The UTC day THIS post's challenge belongs to (postData.day when present
++   * and consistent with the rotation; otherwise inferred for legacy posts;
++   * null when unknown). A post is and remains its own day's challenge — the
++   * client must stamp this day, never the live clock, so a previous day's
++   * post can never masquerade as a fresh daily challenge.
++   */
++  day: string | null;
++  /** The SERVER's current UTC day — the authority for "is this challenge today's". */
++  today: string;
+   /**
+    * Stage 3.7 — REAL community stats only (daily accepted submissions and,
+    * once ≥10 exist, the caller's percentile). Omitted on read failure;
+@@ -41,6 +51,14 @@ export type StateResponse = {
+   daily?: { players: number; percentile: number | null };
+ };
+ 
++/**
++ * Client-side view of the challenge date, derived once from StateResponse.
++ * `stale` = the opened post embeds a challenge that is NOT the server's
++ * current day (viewing a previous day's post is legitimate — late players —
++ * but the UI must say so).
++ */
++export type DateStamp = { label: string; stale: boolean };
++
+ export type DraftRequest = {
+   challengeId: string;
+   l: number;
+-- 
+2.39.5
+
