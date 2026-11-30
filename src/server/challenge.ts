@@ -553,7 +553,38 @@ export function scheduledChallengeIdFor(isoDay: string): string {
   return CHALLENGE_ROTATION[idx]!;
 }
 
-type PostDataLike = { challengeId?: unknown } | undefined;
+type PostDataLike = { challengeId?: unknown; day?: unknown } | undefined;
+
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_MS = 24 * 3600 * 1000;
+
+/**
+ * Parses a strict calendar ISO day ('YYYY-MM-DD') to a whole-day UTC number.
+ * Rejects garbage that Date.UTC would silently roll over (2026-13-40 etc.) by
+ * round-tripping through toISOString. Returns null for anything that is not a
+ * real calendar day.
+ */
+function utcDayNumber(iso: string): number | null {
+  if (!ISO_DAY_RE.test(iso)) return null;
+  const [y, m, d] = iso.split('-').map(Number) as [number, number, number];
+  const n = Date.UTC(y, m - 1, d) / DAY_MS;
+  if (!Number.isFinite(n)) return null;
+  // Round-trip: rejects 2026-02-30, 2026-13-01, and other rollover dates.
+  return new Date(n * DAY_MS).toISOString().slice(0, 10) === iso ? n : null;
+}
+
+/**
+ * Where a post's challenge id came from. 'postData' = the post embeds a known
+ * challenge; 'fallback' = postData is absent/altered and the DEFAULT challenge
+ * is being served (playtest diagnostics: distinguishes "an old post was
+ * opened" from "postData is not round-tripping at runtime").
+ */
+export function challengeIdSource(postData: PostDataLike): 'postData' | 'fallback' {
+  const requested = postData?.challengeId;
+  return typeof requested === 'string' && CHALLENGES[requested] !== undefined
+    ? 'postData'
+    : 'fallback';
+}
 
 /**
  * Resolves the active challenge for this post. The post's own postData is the
@@ -561,11 +592,58 @@ type PostDataLike = { challengeId?: unknown } | undefined;
  * the default so a stale client can never score against a mismatched answer.
  */
 export function resolveChallenge(postData: PostDataLike): ChallengeDef {
-  const requested = postData?.challengeId;
-  if (typeof requested === 'string' && CHALLENGES[requested] !== undefined) {
-    return CHALLENGES[requested]!;
+  if (challengeIdSource(postData) === 'postData') {
+    return CHALLENGES[postData!.challengeId as string]!;
   }
   return CHALLENGES[DEFAULT_CHALLENGE_ID]!;
+}
+
+/**
+ * The most recent UTC day ≤ todayIso whose scheduled challenge is challengeId
+ * (the rotation is a fixed 34-day cycle, so this is exact for every post the
+ * daily pipeline creates). Used to date-stamp legacy posts that predate
+ * postData.day (the v0.0.1 posts embed only {challengeId, v}). Returns null
+ * for ids outside the rotation or when todayIso precedes the rotation epoch.
+ */
+export function mostRecentScheduledDayFor(challengeId: string, todayIso: string): string | null {
+  const idx = CHALLENGE_ROTATION.indexOf(challengeId);
+  if (idx === -1) return null;
+  const today = utcDayNumber(todayIso);
+  const epoch = utcDayNumber(ROTATION_EPOCH_UTC);
+  if (today === null || epoch === null || today < epoch) return null;
+  const len = CHALLENGE_ROTATION.length;
+  const todayIdx = (((today - epoch) % len) + len) % len;
+  const back = (((todayIdx - idx) % len) + len) % len;
+  return new Date((today - back) * DAY_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * The UTC day the given post's challenge belongs to, for truthful date
+ * stamping (a post is and remains its own day's challenge — Stage 2).
+ * Precedence: (1) postData.day when it is a valid calendar day ≤ today AND
+ * consistent with the resolved challenge under the rotation (the daily
+ * pipeline always writes both together); (2) otherwise the most recent
+ * scheduled day for the resolved challenge (legacy day-less posts); (3) null
+ * when nothing is inferable. PLAYTEST ROOT-CAUSE NOTE (2026-11-30): without
+ * this, every screen stamped the LIVE date, so reopening a previous day's
+ * post replayed that day's session while looking like a fresh daily challenge.
+ */
+export function resolveChallengeDay(
+  postData: PostDataLike,
+  resolvedChallengeId: string,
+  todayIso: string
+): string | null {
+  const day = postData?.day;
+  if (
+    typeof day === 'string' &&
+    scheduledChallengeIdFor(day) === resolvedChallengeId &&
+    utcDayNumber(day) !== null &&
+    utcDayNumber(todayIso) !== null &&
+    (utcDayNumber(day) as number) <= (utcDayNumber(todayIso) as number)
+  ) {
+    return day;
+  }
+  return mostRecentScheduledDayFor(resolvedChallengeId, todayIso);
 }
 
 /** Resolves the challenge from the current Devvit post context. */

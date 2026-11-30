@@ -5,6 +5,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type {
   ChallengePublic,
+  DateStamp,
   ErrorResponse,
   ScoreRecord,
   StateResponse,
@@ -26,6 +27,8 @@ type GameMode = {
   l: number;
   u: number;
   message: string | null;
+  /** The challenge's own day stamp (server-derived) — never the live clock. */
+  stamp: DateStamp | null;
 };
 
 const DEFAULT_VIEW = { l: 3.0, u: 5.0 }; // centred, wide start (never leaks the answer)
@@ -57,6 +60,7 @@ export const App = () => {
     l: DEFAULT_VIEW.l,
     u: DEFAULT_VIEW.u,
     message: null,
+    stamp: null,
   });
   const draftTimer = useRef<number | null>(null);
   const dirtyRef = useRef(false);
@@ -75,6 +79,15 @@ export const App = () => {
           l: restored.l,
           u: restored.u,
           message: null,
+          // Truthful date stamp (playtest fix): the challenge's own day from
+          // the server — a previous day's post shows ITS day and a notice,
+          // never a live-clock date masquerading as a fresh daily challenge.
+          stamp: {
+            label: data.day
+              ? formatUtcDayLabel(Date.parse(data.day))
+              : formatUtcDayLabel(Date.parse(data.today)),
+            stale: data.day !== null && data.day !== data.today,
+          },
         });
         setDaily(data.daily);
       } catch (err) {
@@ -252,9 +265,18 @@ export const App = () => {
     <header className="rf-nameplate">
       <span className="rf-brand">RANGEFINDER</span>
       <span className="rf-rule" aria-hidden="true" />
-      <span className="rf-meta">{formatUtcDayLabel()}</span>
+      <span className="rf-meta">
+        {mode.stamp ? mode.stamp.label : formatUtcDayLabel()}
+      </span>
     </header>
   );
+  const staleNotice =
+    mode.stamp && mode.stamp.stale ? (
+      <div className="rf-hint" style={{ textAlign: 'center' }}>
+        You’re viewing the {mode.stamp.label} challenge — today’s challenge is the newest post in
+        the subreddit.
+      </div>
+    ) : null;
 
   if (mode.phase === 'result' && mode.result) {
     return (
@@ -264,11 +286,13 @@ export const App = () => {
         <span className="rf-screw bl" aria-hidden="true" />
         <span className="rf-screw br" aria-hidden="true" />
         {header}
+        {staleNotice}
         <ResultReveal
           challenge={mode.challenge}
           result={mode.result}
           alreadySubmitted={mode.alreadySubmitted}
           daily={daily}
+          dateStamp={mode.stamp ?? undefined}
           onShare={() => setShareOpen(true)}
         />
         <div className="rf-hint" style={{ textAlign: 'center' }}>
@@ -280,6 +304,7 @@ export const App = () => {
             challenge={mode.challenge}
             result={mode.result}
             daily={daily}
+            dateStamp={mode.stamp ?? undefined}
             onClose={() => setShareOpen(false)}
           />
         ) : null}
@@ -294,12 +319,14 @@ export const App = () => {
       <span className="rf-screw bl" aria-hidden="true" />
       <span className="rf-screw br" aria-hidden="true" />
       {header}
+      {staleNotice}
       <ChallengeCard
         challenge={mode.challenge}
         l={mode.l}
         u={mode.u}
         disabled={mode.phase === 'submitting'}
         onChange={onDialChange}
+        dateStamp={mode.stamp ?? undefined}
       />
       {mode.phase === 'failed' && mode.message ? (
         <div

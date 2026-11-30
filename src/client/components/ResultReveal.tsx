@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { formatQuantity } from '../../shared/api';
-import type { ChallengePublic, ScoreRecord, StateResponse } from '../../shared/api';
+import type { ChallengePublic, DateStamp, ScoreRecord, StateResponse } from '../../shared/api';
 import { formatUtcDayLabel } from '../../shared/dayKey';
 import { NEAR_MISS_DECADES, tierFor, verdictLine } from '../../shared/tiers';
 
@@ -10,6 +10,8 @@ type ResultRevealProps = {
   alreadySubmitted: boolean;
   /** Real daily stats from /api/state — rendered only when actually present. */
   daily?: StateResponse['daily'];
+  /** Server-derived challenge-day stamp — the postmark dates the CHALLENGE, not the clock. */
+  dateStamp?: DateStamp | undefined;
   /** Opens the share sheet (Stage 3.7). */
   onShare?: () => void;
 };
@@ -30,6 +32,7 @@ export const ResultReveal = ({
   result,
   alreadySubmitted,
   daily,
+  dateStamp,
   onShare,
 }: ResultRevealProps) => {
   const span = challenge.domain.b - challenge.domain.a;
@@ -145,7 +148,9 @@ export const ResultReveal = ({
     missDistanceDecades: missDistance,
   });
   const isStory = phase === 'story';
-  const date = formatUtcDayLabel();
+  // The postmark dates the CHALLENGE the result belongs to (server-derived),
+  // never the live clock — sharing/viewing an old post must not print today's date.
+  const date = dateStamp ? dateStamp.label : formatUtcDayLabel();
 
   // Countdown to the next UTC challenge (single date source: UTC arithmetic,
   // same convention as shared/dayKey). Ticks only once the story is visible.

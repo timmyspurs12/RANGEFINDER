@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ChallengePublic, ScoreRecord, StateResponse } from '../../shared/api';
+import type { ChallengePublic, DateStamp, ScoreRecord, StateResponse } from '../../shared/api';
 import { buildShareText } from '../../shared/shareText';
 import { formatUtcDayLabel } from '../../shared/dayKey';
 
@@ -7,6 +7,8 @@ type ShareSheetProps = {
   challenge: ChallengePublic;
   result: ScoreRecord;
   daily?: StateResponse['daily'];
+  /** Server-derived challenge-day stamp — shared text dates the CHALLENGE, not the clock. */
+  dateStamp?: DateStamp | undefined;
   onClose: () => void;
 };
 
@@ -17,10 +19,10 @@ type ShareSheetProps = {
  * card text always remains available for manual paste). Never contains the
  * answer or any direction/miss-distance information.
  */
-export const ShareSheet = ({ challenge, result, daily, onClose }: ShareSheetProps) => {
+export const ShareSheet = ({ challenge, result, daily, dateStamp, onClose }: ShareSheetProps) => {
   const text = buildShareText({
     challengeLabel: challenge.prompt.replace(/\?$/, ''),
-    dayLabel: formatUtcDayLabel(),
+    dayLabel: dateStamp ? dateStamp.label : formatUtcDayLabel(),
     caught: result.caught,
     score: result.S,
     width: result.u - result.l,

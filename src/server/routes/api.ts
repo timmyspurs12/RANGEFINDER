@@ -9,8 +9,9 @@ import type {
   SubmitRequest,
   SubmitResponse,
 } from '../../shared/api';
-import { activeChallenge, toPublic } from '../challenge';
+import { activeChallenge, challengeIdSource, resolveChallengeDay, toPublic } from '../challenge';
 import type { ChallengeDef } from '../challenge';
+import { utcDayKey } from '../../shared/dayKey';
 import { validateInterval } from '../scoring';
 import { buildRecord } from '../record';
 import {
@@ -62,6 +63,19 @@ api.get('/state', async (c) => {
   const challenge = activeChallenge();
   const loggedIn = typeof userId === 'string' && userId.length > 0;
 
+  // PLAYTEST DIAGNOSTIC (2026-11-30 stale-session report): one line that says
+  // exactly which challenge this post serves, where the id came from, and
+  // which day it belongs to. source=fallback on a freshly created post would
+  // mean postData is not round-tripping at runtime (platform issue);
+  // source=postData with an old day simply means a previous day's post was
+  // opened (its own session legitimately replays).
+  const todayIso = utcDayKey();
+  const source = challengeIdSource(context.postData);
+  const challengeDay = resolveChallengeDay(context.postData, challenge.id, todayIso);
+  console.log(
+    `[rangefinder:state] post=${postId} challenge=${challenge.id} source=${source} day=${challengeDay ?? 'unknown'} today=${todayIso}`
+  );
+
   let result: ScoreRecord | null = null;
   let draft: { l: number; u: number } | null = null;
   if (loggedIn) {
@@ -97,6 +111,8 @@ api.get('/state', async (c) => {
     submitted: result !== null,
     result,
     draft,
+    day: challengeDay,
+    today: todayIso,
     daily,
   });
 });

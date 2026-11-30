@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { formatQuantity } from '../../shared/api';
-import type { ChallengePublic } from '../../shared/api';
+import type { ChallengePublic, DateStamp } from '../../shared/api';
 import {
   caughtScorePreview,
   formatPreviewPoints,
@@ -15,6 +15,8 @@ type ChallengeCardProps = {
   u: number;
   disabled: boolean;
   onChange: (l: number, u: number) => void;
+  /** Server-derived challenge-day stamp; when stale the kick says whose day it is. */
+  dateStamp?: DateStamp | undefined;
 };
 
 type Editing = 'lower' | 'upper' | null;
@@ -26,7 +28,14 @@ type Editing = 'lower' | 'upper' | null;
  * module; no miss-side information exists anywhere in this component).
  * Values stay in log10 space internally; displayed quantities are physical.
  */
-export const ChallengeCard = ({ challenge, l, u, disabled, onChange }: ChallengeCardProps) => {
+export const ChallengeCard = ({
+  challenge,
+  l,
+  u,
+  disabled,
+  onChange,
+  dateStamp,
+}: ChallengeCardProps) => {
   const [editing, setEditing] = useState<Editing>(null);
   const [draft, setDraft] = useState('');
   const [invalid, setInvalid] = useState<string | null>(null);
@@ -89,7 +98,10 @@ export const ChallengeCard = ({ challenge, l, u, disabled, onChange }: Challenge
       <header className="rf-g-top">
         <div style={{ minWidth: 0 }}>
           <p className="rf-kick" style={{ margin: 0 }}>
-            Today’s measurement · log scale {challenge.minLabel}–{challenge.maxLabel}
+            {dateStamp?.stale
+              ? `The ${dateStamp.label} measurement`
+              : 'Today’s measurement'}{' '}
+            · log scale {challenge.minLabel}–{challenge.maxLabel}
           </p>
           <h2 className="rf-q">{challenge.prompt}</h2>
         </div>

@@ -34,12 +34,30 @@ export type StateResponse = {
   result: ScoreRecord | null;
   draft: { l: number; u: number } | null;
   /**
+   * The UTC day THIS post's challenge belongs to (postData.day when present
+   * and consistent with the rotation; otherwise inferred for legacy posts;
+   * null when unknown). A post is and remains its own day's challenge — the
+   * client must stamp this day, never the live clock, so a previous day's
+   * post can never masquerade as a fresh daily challenge.
+   */
+  day: string | null;
+  /** The SERVER's current UTC day — the authority for "is this challenge today's". */
+  today: string;
+  /**
    * Stage 3.7 — REAL community stats only (daily accepted submissions and,
    * once ≥10 exist, the caller's percentile). Omitted on read failure;
    * percentile is null below the visibility threshold.
    */
   daily?: { players: number; percentile: number | null };
 };
+
+/**
+ * Client-side view of the challenge date, derived once from StateResponse.
+ * `stale` = the opened post embeds a challenge that is NOT the server's
+ * current day (viewing a previous day's post is legitimate — late players —
+ * but the UI must say so).
+ */
+export type DateStamp = { label: string; stale: boolean };
 
 export type DraftRequest = {
   challengeId: string;

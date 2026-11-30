@@ -787,6 +787,66 @@ re-armed (TTL refreshed) on every encounter, so retention only extends.
 - Unknown/mismatched or unparseable claim shapes are also retained as
   uncertain (never silently cleared).
 
+## D4. Stale session / previous-day challenge restored (diagnosed 2026-11-30)
+
+**Reported:** after installing v0.0.3.8 on 2026-11-30, the app showed the
+first day's session/prediction again; measuring again "brought back" the old
+attempt instead of behaving like a fresh daily challenge.
+
+**Root cause (code-verified, no data was modified during diagnosis):**
+- Every post permanently embeds the challenge it was created with
+  (`postData.challengeId` — Stage-2 design: challenge identity independent of
+  publication time). The day-1 post was created by v0.0.1 with
+  `{challengeId: 'earth-circumference-v1', v: 1}` — so that post IS, and stays,
+  the 2026-11-26 challenge.
+- The player's day-1 keys (`challenge:earth-circumference-v1:done:{userId}`,
+  the submission hash field, the daily-scores member) carry a 35-day TTL, so
+  the day-1 session is still live when the old post is reopened. `/api/state`
+  faithfully returns it: with a submission → the old result/reveal; with only
+  a draft → the old range restored into the dials. Re-measuring and submitting
+  there hits the idempotency fast path and returns the day-1 record
+  (`alreadySubmitted: true`) — the new measurement is never scored. All
+  correct per-post behavior — but indistinguishable from a broken fresh daily.
+- **The defect that made this look like a bug:** every screen (splash meta,
+  game header, reveal postmark, share text) stamped the LIVE clock date
+  ("DAILY SURVEY · NOV 30") on ANY post. A previous day's post masqueraded as
+  today's challenge.
+
+**Fixed (smallest safe correction):** `/api/state` now returns
+`day` (the post's challenge's own UTC day — `postData.day` when present and
+rotation-consistent, otherwise inferred from the rotation for legacy day-less
+posts) and `today` (the server's UTC day). The client stamps `day` everywhere
+it previously stamped the live clock, shows "PRIOR CHALLENGE · <DAY>" and a
+"viewing the <DAY> challenge" notice when `day !== today`, and only the
+day-accurate label reaches the reveal postmark and share text. Same-day draft
+recovery is untouched (drafts remain `challenge:{id}:draft:{userId}`; a draft
+for the opened challenge still restores).
+
+**Read-only diagnosis procedure:**
+1. Open r/<sub>/new — is there a post created at the install timestamp
+   (2026-11-30) or 00:05 UTC? The cron (`5 0 * * *`) first fires 00:05 UTC
+   AFTER upload; on install day the INSTALL trigger creates the day's post —
+   successful app install and successful scheduled posting are different
+   events.
+2. Watch the server logs (§7) while opening the post in question. The new
+   line `[rangefinder:state] post=t3_… challenge=… source=… day=… today=…`
+   says exactly which challenge the post serves and where the id came from:
+   - `source=postData day=2026-11-26` (or any past day) → a previous day's
+     post was opened; the replayed session is that post's own, by design.
+   - `source=postData challenge=everest-height-v1 day=2026-11-30` on the
+     newest post → today's post exists and is healthy; the fresh session is
+     there.
+   - `source=fallback` on a NEWLY CREATED post → postData is not
+     round-tripping at runtime (platform issue) — stop, capture logs, do not
+     create more posts.
+3. Do NOT click the moderator menu item as a diagnostic: it is an ensure-flow
+   and may create today's post (at-most-once). Use it only AFTER diagnosis if
+   step 1 shows today's post is genuinely missing — that is its sanctioned
+   recovery path (no override needed unless it reports UNCERTAIN).
+4. Nothing was deleted or reset during diagnosis: drafts, done keys,
+   submissions and scores are untouched; the day-1 keys expire naturally
+   (35-day TTL).
+
 ## E. Results record (fill in during/after the session)
 
 ```

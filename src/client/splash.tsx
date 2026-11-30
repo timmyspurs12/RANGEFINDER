@@ -4,7 +4,7 @@ import { context, requestExpandedMode } from '@devvit/web/client';
 import { useEffect, useState } from 'react';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { ChallengePublic, StateResponse } from '../shared/api';
+import type { ChallengePublic, DateStamp, StateResponse } from '../shared/api';
 import { formatUtcDayLabel } from '../shared/dayKey';
 import { GhostTutorial } from './components/GhostTutorial';
 import { InstrumentPlate } from './components/InstrumentPlate';
@@ -20,6 +20,9 @@ import { InstrumentPlate } from './components/InstrumentPlate';
 export const Splash = () => {
   const [challenge, setChallenge] = useState<ChallengePublic | null>(null);
   const [players, setPlayers] = useState<number | null>(null);
+  // Truthful date stamp (playtest fix): the CHALLENGE's own day, never the
+  // live clock — a previous day's post must never look like a fresh daily.
+  const [stamp, setStamp] = useState<DateStamp | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -32,6 +35,10 @@ export const Splash = () => {
           setChallenge(data.challenge);
           // Real daily count only (Stage 3.7) — omitted entirely when absent.
           if (data.daily && data.daily.players > 0) setPlayers(data.daily.players);
+          const label = data.day
+            ? formatUtcDayLabel(Date.parse(data.day))
+            : formatUtcDayLabel(Date.parse(data.today));
+          setStamp({ label, stale: data.day !== null && data.day !== data.today });
         }
       })
       .catch(() => {
@@ -42,7 +49,13 @@ export const Splash = () => {
     };
   }, []);
 
-  const today = formatUtcDayLabel();
+  // Pre-load (stamp null): the live clock as before. Once loaded: the
+  // challenge's own day — "today" for the current challenge, the post's day
+  // for a previous day's post (marked as prior, never as a fresh daily).
+  const stampLabel = stamp
+    ? stamp.label
+    : formatUtcDayLabel();
+  const today = stampLabel;
   const prompt = challenge?.prompt ?? 'How close can you get to the truth?';
   // The Devvit context is only populated inside the Reddit WebView; degrade
   // gracefully (no personalization, generic footnote) wherever it is absent.
@@ -66,7 +79,7 @@ export const Splash = () => {
         <span className="rf-rule" aria-hidden="true" />
         <span className="rf-meta">
           <span className="rf-meta-full">
-            DAILY SURVEY · {today}
+            {stamp?.stale ? 'PRIOR CHALLENGE' : 'DAILY SURVEY'} · {today}
             {players !== null ? (
               <>
                 {' '}
@@ -80,7 +93,9 @@ export const Splash = () => {
 
       <span className="rf-kick">
         {challenge
-          ? `Today’s measurement · log scale ${challenge.minLabel}–${challenge.maxLabel}`
+          ? `${
+              stamp?.stale ? `The ${today} measurement` : 'Today’s measurement'
+            } · log scale ${challenge.minLabel}–${challenge.maxLabel}`
           : 'Today’s measurement'}
       </span>
 
@@ -100,6 +115,12 @@ export const Splash = () => {
         <div className="rf-footnote">
           {username ? `Sighting in as ${username}` : 'You’re about to make an estimate'}
         </div>
+        {stamp?.stale ? (
+          <div className="rf-footnote" style={{ marginTop: 6 }}>
+            You’re viewing the {today} challenge — today’s challenge is the newest post in the
+            subreddit.
+          </div>
+        ) : null}
       </div>
     </div>
   );
