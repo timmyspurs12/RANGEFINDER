@@ -1,0 +1,539 @@
+From 8ce20e6416976445793323a7c6d80b5ab7197414 Mon Sep 17 00:00:00 2001
+From: timmyspurs12 <196032606+timmyspurs12@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 08:31:14 +0000
+Subject: [PATCH] Fix daily-posting audit findings: install-trigger ordering,
+ identity-bound override, scheduler docs
+
+Round-3 end-to-end daily-posting audit (confirmed defects only):
+
+1. Install trigger (src/server/routes/triggers.ts): the handler ran
+   ensureDailyPostForUtcDay() BEFORE parsing the request body, so a
+   malformed/missing body threw inside the catch and answered
+   'Failed to create challenge post' AFTER the post had already been
+   created. The flow is now factored into exported runInstallFlow()
+   (parse FIRST tolerantly - trigger type is logging-only per
+   OnAppInstallRequest typing - then the idempotent side effect, then a
+   truthful 200/400/400 response). Regression tests prove the ordering
+   and truthful reporting.
+
+2. Moderator override (dailyPost.ts + menu.ts): the two-click override
+   flag was installation-wide - a concurrent moderator's FIRST click
+   could be consumed as another moderator's confirming second click,
+   executing a human-confirmed recovery the first moderator never
+   authorized. The override is now identity-bound (stored value = arming
+   moderator's identity; armed check matches it; NX arming cannot steal
+   a live window). README + runbook updated with the same-moderator rule.
+
+3. Scheduler response (scheduler.ts): the comment claimed a 500 asks
+   the platform to redeliver - the official Scheduler docs document no
+   retry semantics, so no retry guarantee is assumed; the HTTP choice is
+   justified under either semantics. Runbook documents the audited
+   rationale.
+
+Also verifies all three entry points (scheduler cron, install trigger,
+moderator menu) import utcDayKey from src/shared/dayKey.ts and call the
+same ensureDailyPostForUtcDay, and devvit.json endpoints match mounts.
+
+Battery: unit 78/78, typecheck 0, lint 0, scoring spec 18/18, harness
+8/8, build OK, audit:bundle OK (34 answers).
+
+Co-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>
+---
+ README.md                      |   4 +-
+ docs/PLAYTEST-RUNBOOK.md       |  34 ++++++---
+ src/server/core/dailyPost.ts   |  36 +++++++---
+ src/server/dailyPost.test.ts   | 124 +++++++++++++++++++++++++++++++--
+ src/server/routes/menu.ts      |   9 ++-
+ src/server/routes/scheduler.ts |   9 ++-
+ src/server/routes/triggers.ts  | 124 ++++++++++++++++++++++++---------
+ 7 files changed, 277 insertions(+), 63 deletions(-)
+
+diff --git a/README.md b/README.md
+index b329a3ee8714de91d92e7da8b6e0ac44ddcb2736..fc101c1009f6f53b8ece9207017fae8b9c551ba3 100644
+--- a/README.md
++++ b/README.md
+@@ -159,7 +159,9 @@ if one exists. When reconciliation cannot establish the outcome, the day
+ reports `uncertain`, stays blocked for automatic creation, and a moderator
+ resolves it with a two-click confirm on the existing menu item (final
+ reconciliation, then — only if verified absent — a human-authorized
+-replacement). **That override carries a stated risk: if the original Reddit
++replacement; **the confirm must come from the same moderator who armed the
++override**, so concurrent moderators can never trigger a recovery
++accidentally). **That override carries a stated risk: if the original Reddit
+ request was accepted later, the replacement can duplicate it** — the
+ moderator sees this warning before the second click. This is deliberately
+ **at-most-once, not exactly-once**: a rare missing daily post recoverable in
+diff --git a/docs/PLAYTEST-RUNBOOK.md b/docs/PLAYTEST-RUNBOOK.md
+index ac7bb0178527463595c368cc79dab8bc1d966a5f..2fb400228de731003760349937937891eb61e0e0 100644
+--- a/docs/PLAYTEST-RUNBOOK.md
++++ b/docs/PLAYTEST-RUNBOOK.md
+@@ -706,6 +706,16 @@ The counter lives in Redis key `challenge:{challengeId}:scores`
+   the client's question is the one mapped by `scheduledChallengeIdFor(day)`
+   in `src/server/challenge.ts` (rotation epoch `2026-11-26`).
+ 
++**Scheduler HTTP/retry semantics (audited):** the official Scheduler
++documentation (developers.reddit.com/docs/capabilities/server/scheduler,
++verified 2026-11-28) documents the cron format, the `TaskRequest` body and a
++200 response, but NOT any retry behaviour for failed tasks — no retry
++guarantee is assumed or relied upon anywhere in this implementation. The
++endpoint returns 500 only for unexpected internal failures (safe under
++either semantics: with platform retries the endpoint is idempotent via the
++owner-fenced claim; without them, recovery proceeds through the claim state
++machine, the next day's cron run and the moderator menu).
++
+ **TTL / retention (audit-reviewed):** no route can target a past UTC day —
+ `/internal/scheduler/daily-post`, `/internal/menu/post-create` and the
+ install trigger all derive the day from the server clock (`utcDayKey()` of
+@@ -757,16 +767,20 @@ re-armed (TTL refreshed) on every encounter, so retention only extends.
+   and submission idempotency are keyed by `challenge:{id}` — NOT by post —
+   so they can never double-count across duplicate posts.
+ - **Moderator recovery (two-click confirm, same menu item):** when the menu
+-  reports `uncertain`, the FIRST click arms a 2-minute override and shows
+-  instructions INCLUDING THE DUPLICATE WARNING; the moderator verifies the
+-  subreddit has no post for that date; the SECOND click performs one final
+-  reconciliation attempt and, only if nothing is found, clears the retained
+-  claim (fenced) and creates a replacement — an explicit human decision,
+-  logged as `MODERATOR OVERRIDE`. **The moderator must understand before the
+-  second click: if the original Reddit request was in fact accepted later
+-  (in-flight when the override ran), the replacement CAN duplicate it.**
+-  Verify the subreddit listing immediately before confirming, and remove one
+-  post if a duplicate nevertheless appears.
++  reports `uncertain`, the FIRST click arms a 2-minute override — **bound to
++  the clicking moderator's identity** — and shows instructions INCLUDING THE
++  DUPLICATE WARNING; the moderator verifies the subreddit has no post for
++  that date; the SECOND click — **from the SAME moderator** — performs one
++  final reconciliation attempt and, only if nothing is found, clears the
++  retained claim (fenced) and creates a replacement — an explicit human
++  decision, logged as `MODERATOR OVERRIDE`. A different moderator's first
++  click re-shows the warning instead of executing the recovery (audit fix:
++  concurrent moderators can no longer accidentally consume each other's
++  override). **The moderator must understand before the second click: if the
++  original Reddit request was in fact accepted later (in-flight when the
++  override ran), the replacement CAN duplicate it.** Verify the subreddit
++  listing immediately before confirming, and remove one post if a duplicate
++  nevertheless appears.
+ - A recorded post that Reddit cannot serve (deleted): status `unreachable`;
+   NO automatic recreation (avoids fighting moderator intent); the moderator
+   menu reports the situation instead.
+diff --git a/src/server/core/dailyPost.ts b/src/server/core/dailyPost.ts
+index 03418812b9298ca3594c9b628fa0cea18adf364c..4f2bcc61ffe0a20fe8ceb064ad42af8289d1cad4 100644
+--- a/src/server/core/dailyPost.ts
++++ b/src/server/core/dailyPost.ts
+@@ -67,11 +67,13 @@
+ // ====================== MODERATOR RECOVERY (override) =======================
+ // The existing menu item runs a two-click confirm (no new menu items):
+ //   click 1 on an uncertain day: arms an override key
+-//        rf:dailypost:{subredditId}:{utcDay}:override (TTL 2 min) and shows
+-//        instructions INCLUDING THE DUPLICATE WARNING ("if the original
+-//        request was in fact accepted later, the replacement can duplicate
+-//        it — verify r/<sub> first").
+-//   click 2 (override armed): ensureDailyPostForUtcDay(…, moderatorOverride)
++//        rf:dailypost:{subredditId}:{utcDay}:override (TTL 2 min) bound to
++//        the clicking moderator's identity, and shows instructions INCLUDING
++//        THE DUPLICATE WARNING ("if the original request was in fact
++//        accepted later, the replacement can duplicate it — verify r/<sub>
++//        first").
++//   click 2 (override armed FOR THE SAME MODERATOR):
++//        ensureDailyPostForUtcDay(…, moderatorOverride)
+ //        makes ONE final reconciliation attempt (adopting a found post), and
+ //        only if that fails clears the retained claim — via a fenced delete —
+ //        and creates a replacement AS AN EXPLICIT HUMAN DECISION. Logged
+@@ -836,27 +838,39 @@ async function verifyRecordedPost(
+   }
+ }
+ 
+-/** Arms the two-click moderator override (menu recovery path). */
++/**
++ * Arms the two-click moderator override for a SPECIFIC moderator (menu
++ * recovery path). AUDIT FIX: the override is identity-bound — the stored
++ * value is the arming moderator's identity — so a concurrent moderator's
++ * first click can never be consumed as another moderator's confirming
++ * second click (previously the flag was installation-wide and ANY click
++ * while armed executed the human-confirmed recovery). NX: a second arming
++ * attempt while one is live cannot steal the window.
++ */
+ export async function armDailyPostOverride(
+   utcDay: string,
+-  opts: { deps?: DailyPostDeps; now?: number } = {}
++  opts: { deps?: DailyPostDeps; now?: number; moderator: string }
+ ): Promise<void> {
+   const deps = opts.deps ?? defaultDeps();
+   const now = opts.now ?? Date.now();
+-  await deps.redis.set(dailyPostOverrideKey(deps.namespace, utcDay), '1', {
++  await deps.redis.set(dailyPostOverrideKey(deps.namespace, utcDay), opts.moderator, {
+     nx: true,
+     expiration: new Date(now + DAILY_POST_OVERRIDE_TTL_SECONDS * 1000),
+   });
+ }
+ 
+-/** True when a moderator override is currently armed for the day. */
++/**
++ * True when the override for the day is armed FOR THIS MODERATOR (their own
++ * first click). A different moderator sees the warning again instead of
++ * unknowingly triggering the override.
++ */
+ export async function isDailyPostOverrideArmed(
+   utcDay: string,
+-  opts: { deps?: DailyPostDeps } = {}
++  opts: { deps?: DailyPostDeps; moderator: string }
+ ): Promise<boolean> {
+   const deps = opts.deps ?? defaultDeps();
+   const raw = await deps.redis.get(dailyPostOverrideKey(deps.namespace, utcDay));
+-  return raw === '1';
++  return raw === opts.moderator;
+ }
+ 
+ export { createPost };
+diff --git a/src/server/dailyPost.test.ts b/src/server/dailyPost.test.ts
+index 1ce937cbf8da70b963143f5d3005ab459edb16c6..f0e1ce1f9ca7761acfda85f42ae1e56683ec4ebc 100644
+--- a/src/server/dailyPost.test.ts
++++ b/src/server/dailyPost.test.ts
+@@ -27,7 +27,9 @@ import {
+   isDailyPostOverrideArmed,
+ } from './core/dailyPost.ts';
+ import type { DailyPostDeps, DailyPostLike, TxLike } from './core/dailyPost.ts';
++import type { DailyPostResult } from './core/dailyPost.ts';
+ import { scheduledChallengeIdFor } from './challenge.ts';
++import { runInstallFlow } from './routes/triggers.ts';
+ 
+ const NS = 't5_testsub';
+ const SUB = 'RangefinderTestSub';
+@@ -585,8 +587,15 @@ test('failed creation (throw) RETAINS the claim as uncertain — released only v
+   assert.equal(working.submits.length, 0);
+ 
+   // Moderator override: arm → confirm → replacement created.
+-  await armDailyPostOverride(DAY0, { deps: deps2, now: NOW + DAILY_POST_STALE_MS + 60_000 });
+-  assert.equal(await isDailyPostOverrideArmed(DAY0, { deps: deps2 }), true);
++  await armDailyPostOverride(DAY0, {
++    deps: deps2,
++    now: NOW + DAILY_POST_STALE_MS + 60_000,
++    moderator: 'mod-a',
++  });
++  assert.equal(
++    await isDailyPostOverrideArmed(DAY0, { deps: deps2, moderator: 'mod-a' }),
++    true
++  );
+   const overridden = await ensureDailyPostForUtcDay(DAY0, {
+     deps: deps2,
+     now: NOW + DAILY_POST_STALE_MS + 70_000,
+@@ -613,7 +622,7 @@ test('moderator override on an uncertain day with the orphan present → adopts,
+     at: NOW - DAILY_POST_STALE_MS - 1000,
+     owner: 'crashed-owner',
+   });
+-  await armDailyPostOverride(DAY0, { deps: mkDeps(redditMock, redisMock), now: NOW });
++  await armDailyPostOverride(DAY0, { deps: mkDeps(redditMock, redisMock), now: NOW, moderator: 'mod-a' });
+   const result = await ensureDailyPostForUtcDay(DAY0, {
+     now: NOW,
+     moderatorOverride: true,
+@@ -624,15 +633,32 @@ test('moderator override on an uncertain day with the orphan present → adopts,
+   assert.equal(redditMock.submits.length, 0);
+ });
+ 
+-test('override arm TTL is 2 minutes and namespaced per day', async () => {
++test('override arm TTL is 2 minutes, per day, and IDENTITY-BOUND to the arming moderator', async () => {
+   const { redisMock } = mkDeps();
+   const deps = mkDeps(new MockReddit(), redisMock);
+-  await armDailyPostOverride(DAY0, { deps, now: NOW });
++  await armDailyPostOverride(DAY0, { deps, now: NOW, moderator: 'mod-a' });
+   assert.equal(
+     redisMock.expiries.get(dailyPostOverrideKey(NS, DAY0)),
+     NOW + DAILY_POST_OVERRIDE_TTL_SECONDS * 1000
+   );
+-  assert.equal(await isDailyPostOverrideArmed(DAY1, { deps }), false); // different day
++  assert.equal(
++    await isDailyPostOverrideArmed(DAY0, { deps, moderator: 'mod-a' }),
++    true
++  );
++  // A different moderator has NOT armed: their first click must never
++  // consume the override (audit fix — concurrent-moderator safety).
++  assert.equal(
++    await isDailyPostOverrideArmed(DAY0, { deps, moderator: 'mod-b' }),
++    false
++  );
++  // mod-b attempting to arm cannot steal mod-a's live window (NX).
++  await armDailyPostOverride(DAY0, { deps, now: NOW, moderator: 'mod-b' });
++  assert.equal(
++    await isDailyPostOverrideArmed(DAY0, { deps, moderator: 'mod-a' }),
++    true,
++    'original arming moderator keeps the window'
++  );
++  assert.equal(await isDailyPostOverrideArmed(DAY1, { deps, moderator: 'mod-a' }), false); // different day
+ });
+ 
+ test('legacy claim (earlier revision, no phase/owner) with postId → honoured as done', async () => {
+@@ -839,3 +865,89 @@ test('REFRESH FENCE B: WATCH/EXEC abort in the no-snapshot failure path — no f
+   assert.equal(result.status, 'uncertain');
+   assert.equal(reddit.submits.length, 0, 'no replacement post was submitted');
+ });
++
++// ============ install-trigger audit: parse-first + truthful responses =======
++// Regression for the audit finding: the OLD handler ran ensure() BEFORE
++// parsing the request body, so a malformed/missing body could produce a
++// "Failed to create challenge post" response AFTER the post had already been
++// created (the parse throw landed in the catch). The fixed flow parses
++// tolerantly FIRST, runs the idempotent side effect SECOND, and answers
++// truthfully. The trigger type (OnAppInstallRequest = AppInstall &
++// {type:'AppInstall'}, @devvit/shared/types/triggers.d.ts) is logging-only.
++
++const makeFlow = (overrides?: {
++  parseBody?: () => Promise<{ type?: string } | null>;
++  ensure?: (day: string, opts?: { reason?: 'install' }) => Promise<DailyPostResult>;
++}) => {
++  const calls: string[] = [];
++  const ensureCalls: Array<{ day: string; opts?: { reason?: 'install' } }> = [];
++  const flow = {
++    utcDay: DAY0,
++    subredditName: SUB,
++    parseBody:
++      overrides?.parseBody ??
++      (async () => {
++        calls.push('parse');
++        return { type: 'AppInstall' };
++      }),
++    ensure:
++      overrides?.ensure ??
++      (async (day: string, opts?: { reason?: 'install' }) => {
++        calls.push('ensure');
++        ensureCalls.push({ day, opts });
++        return {
++          status: 'created' as const,
++          postId: 't3_install',
++          challengeId: CH0,
++        };
++      }),
++  };
++  return { flow, calls, ensureCalls };
++};
++
++test('INSTALL FLOW ordering: the body is parsed BEFORE the side effect (audit regression)', async () => {
++  const { flow, calls } = makeFlow();
++  const outcome = await runInstallFlow(flow);
++  assert.deepEqual(calls, ['parse', 'ensure'], 'parse must run before ensure');
++  assert.equal(outcome.status, 200);
++  assert.match(JSON.stringify(outcome.body), /created/);
++  assert.match(JSON.stringify(outcome.body), /trigger: AppInstall/);
++});
++
++test('INSTALL FLOW: a malformed/missing body must NOT fail the install nor misreport a creation', async () => {
++  // parseBody throws (e.g. c.req.json() on a malformed body) — the flow
++  // tolerates it and STILL creates the post; the response must be SUCCESS
++  // without a trigger type, never a false "Failed to create challenge post".
++  const { flow, ensureCalls } = makeFlow({
++    parseBody: async () => {
++      throw new Error('Unexpected end of JSON input (mock)');
++    },
++  });
++  const outcome = await runInstallFlow(flow);
++  assert.equal(outcome.status, 200);
++  const body = JSON.stringify(outcome.body);
++  assert.match(body, /created/); // truthful about the side effect
++  assert.ok(!body.includes('Failed to create challenge post'));
++  assert.ok(!body.includes('trigger:'), 'no type is claimed when the body was unparseable');
++  assert.equal(ensureCalls.length, 1); // the install still proceeds
++});
++
++test('INSTALL FLOW: uncertain outcome surfaces the moderator-recovery path with a 400', async () => {
++  const { flow, calls } = makeFlow({
++    ensure: async () => {
++      calls.push('ensure');
++      return {
++        status: 'uncertain' as const,
++        postId: null,
++        challengeId: CH0,
++        message: 'reconciliation found nothing (mock)',
++      };
++    },
++  });
++  const outcome = await runInstallFlow(flow);
++  assert.equal(outcome.status, 400);
++  const body = JSON.stringify(outcome.body);
++  assert.match(body, /UNCERTAIN/);
++  assert.match(body, /moderator menu item to recover/);
++  assert.deepEqual(calls, ['parse', 'ensure']);
++});
+diff --git a/src/server/routes/menu.ts b/src/server/routes/menu.ts
+index 69148ddd86c5b72121c6d53d0f64e294d0c49c49..bad13a62f9c9f92be560382476684b2d6ccf0dfe 100644
+--- a/src/server/routes/menu.ts
++++ b/src/server/routes/menu.ts
+@@ -56,9 +56,14 @@ menu.post('/post-create', async (c) => {
+       );
+     }
+     if (result.status === 'uncertain') {
+-      const armed = await isDailyPostOverrideArmed(utcDay);
++      // Identity-bound two-click confirm (audit fix): the confirming click
++      // must come from the SAME moderator who armed the override — a
++      // concurrent moderator's first click re-shows the warning instead of
++      // executing a human-confirmed recovery they never authorised.
++      const moderator = context.userId ?? context.username ?? 'unknown';
++      const armed = await isDailyPostOverrideArmed(utcDay, { moderator });
+       if (!armed) {
+-        await armDailyPostOverride(utcDay);
++        await armDailyPostOverride(utcDay, { moderator });
+         // The moderator MUST see the duplicate warning BEFORE the second
+         // click (review directive 3): overriding an ambiguous IN-FLIGHT
+         // submission can still create a duplicate if the original Reddit
+diff --git a/src/server/routes/scheduler.ts b/src/server/routes/scheduler.ts
+index 43140ff3de85bc2e0fc40080ae7f344d9c70fd09..b732b877d25c7b9cd5d2ec2f9daca22587fa2834 100644
+--- a/src/server/routes/scheduler.ts
++++ b/src/server/routes/scheduler.ts
+@@ -51,7 +51,14 @@ scheduler.post('/daily-post', async (c) => {
+     return c.json({}, 200);
+   } catch (error) {
+     console.error(`[rangefinder:dailypost] unexpected scheduler failure:`, error);
+-    // A 500 asks the platform to redeliver; redelivery is idempotent by design.
++    // HTTP choice, audited 2026-11-28: the official Scheduler documentation
++    // (developers.reddit.com/docs/capabilities/server/scheduler) documents the
++    // cron format, the TaskRequest body and a 200 response, but NOT any retry
++    // behaviour for failed tasks — so NO retry guarantee is relied upon here.
++    // A 500 is safe under either semantics (with retries: this endpoint is
++    // idempotent via the owner-fenced claim; without: recovery proceeds
++    // through the claim state machine, the next day's cron run and the
++    // moderator menu — none of which depend on a retry).
+     return c.json({}, 500);
+   }
+ });
+diff --git a/src/server/routes/triggers.ts b/src/server/routes/triggers.ts
+index ae44bd24725d5d342ed1c3dd95ad759534650ef4..05abe3174e557fa14f596434e3243525fa5afd9b 100644
+--- a/src/server/routes/triggers.ts
++++ b/src/server/routes/triggers.ts
+@@ -1,45 +1,105 @@
++// Install trigger (Stage 3.7 daily posting — audit revision).
++// Routes app installation through the SHARED idempotent
++// ensureDailyPostForUtcDay(), so the install-day post is the day's scheduled
++// challenge and can never collide with the scheduled task or a moderator.
++//
++// AUDIT FIX (ordering): the request body is parsed — tolerantly — BEFORE the
++// side effect. The previous order ran ensureDailyPostForUtcDay() first and
++// parsed afterwards, so a malformed/missing body threw INSIDE the catch and
++// answered "Failed to create challenge post" AFTER the post had already been
++// created (or the day's claim resolved). The SDK contract is
++// OnAppInstallRequest = AppInstall & { type: 'AppInstall' }
++// (@devvit/shared/types/triggers.d.ts), a typed JSON body; parsing is still
++// guarded because a truthful response must never depend on the body being
++// well-formed, and the trigger type is used for LOGGING only.
+ import { Hono } from 'hono';
+ import type { OnAppInstallRequest, TriggerResponse } from '@devvit/web/shared';
+ import { context } from '@devvit/web/server';
+-import { utcDayKey } from '../../shared/dayKey';
+-import { ensureDailyPostForUtcDay } from '../core/dailyPost';
++import { utcDayKey } from '../../shared/dayKey.ts';
++import { ensureDailyPostForUtcDay } from '../core/dailyPost.ts';
++import type { DailyPostResult } from '../core/dailyPost.ts';
+ 
+ export const triggers = new Hono();
+ 
+-// Stage 3.7 phase B: installation also routes through the SHARED idempotent
+-// ensureDailyPostForUtcDay(), so the install-day post is the day's scheduled
+-// challenge and can never collide with the scheduled task or a moderator.
++/**
++ * The install flow, factored for deterministic unit tests: parse FIRST, then
++ * the idempotent side effect, then a truthful response. `parseBody` returns
++ * the parsed trigger type, or null when the body is absent/unparseable —
++ * a parse failure must NOT reach the side effect and must NOT be reported
++ * as a failed post creation when nothing was attempted.
++ */
++export type InstallFlowInput = {
++  utcDay: string;
++  subredditName: string;
++  parseBody: () => Promise<{ type?: string } | null>;
++  ensure: (
++    utcDay: string,
++    opts?: { reason?: 'install' }
++  ) => Promise<DailyPostResult>;
++};
++
++export async function runInstallFlow(
++  input: InstallFlowInput
++): Promise<{ status: number; body: TriggerResponse }> {
++  // 1. Parse the request body FIRST — before any side effect. Tolerant:
++  // OnAppInstallRequest's `type` is logging-only, so a malformed body never
++  // fails the flow here; it simply carries no type.
++  const parsed = await input.parseBody().catch(() => null);
++  const typeSuffix =
++    parsed && typeof parsed.type === 'string' ? `, trigger: ${parsed.type}` : '';
++
++  // 2. Side effect (shared, idempotent, owner-fenced).
++  const result = await input.ensure(input.utcDay, { reason: 'install' });
++
++  // 3. Truthful response.
++  if (result.postId) {
++    return {
++      status: 200,
++      body: {
++        status: 'success',
++        message: `Rangefinder challenge post ${result.status === 'created' ? 'created' : 'already present'} in r/${input.subredditName} (id ${result.postId}, challenge ${result.challengeId}${typeSuffix})`,
++      },
++    };
++  }
++  if (result.status === 'uncertain') {
++    return {
++      status: 400,
++      body: {
++        status: 'error',
++        message: `Install-day post outcome UNCERTAIN for ${input.utcDay} (${result.message}). Use the moderator menu item to recover — no automatic retry will run.`,
++      },
++    };
++  }
++  return {
++    status: 400,
++    body: {
++      status: 'error',
++      message: `Challenge post not created for ${input.utcDay}: ${result.message ?? result.status}`,
++    },
++  };
++}
++
+ triggers.post('/on-app-install', async (c) => {
+   try {
+-    const utcDay = utcDayKey();
+-    const result = await ensureDailyPostForUtcDay(utcDay, { reason: 'install' });
+-    const input = await c.req.json<OnAppInstallRequest>();
+-    if (result.postId) {
+-      return c.json<TriggerResponse>(
+-        {
+-          status: 'success',
+-          message: `Rangefinder challenge post ${result.status === 'created' ? 'created' : 'already present'} in r/${context.subredditName} (id ${result.postId}, challenge ${result.challengeId}, trigger: ${input.type})`,
+-        },
+-        200
+-      );
+-    }
+-    if (result.status === 'uncertain') {
+-      return c.json<TriggerResponse>(
+-        {
+-          status: 'error',
+-          message: `Install-day post outcome UNCERTAIN for ${utcDay} (${result.message}). Use the moderator menu item to recover — no automatic retry will run.`,
+-        },
+-        400
+-      );
+-    }
+-    return c.json<TriggerResponse>(
+-      {
+-        status: 'error',
+-        message: `Challenge post not created for ${utcDay}: ${result.message ?? result.status}`,
++    const outcome = await runInstallFlow({
++      utcDay: utcDayKey(),
++      subredditName: context.subredditName,
++      // Tolerant parse: absent/invalid body → null (never throws upward).
++      parseBody: async () => {
++        try {
++          const body = await c.req.json<OnAppInstallRequest>();
++          return body && typeof body === 'object' ? { type: body.type } : null;
++        } catch {
++          return null;
++        }
+       },
+-      400
+-    );
++      ensure: ensureDailyPostForUtcDay,
++    });
++    return c.json<TriggerResponse>(outcome.body, outcome.status as 200 | 400);
+   } catch (error) {
++    // Safety net for failures OUTSIDE the flow (e.g. response serialization).
++    // With parse-first ordering this can no longer misreport a completed
++    // creation: ensure() itself surfaces its outcome through the flow.
+     console.error(`Error creating post on install: ${error}`);
+     return c.json<TriggerResponse>(
+       { status: 'error', message: 'Failed to create challenge post' },
+-- 
+2.39.5
+
