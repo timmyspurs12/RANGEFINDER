@@ -706,6 +706,16 @@ The counter lives in Redis key `challenge:{challengeId}:scores`
   the client's question is the one mapped by `scheduledChallengeIdFor(day)`
   in `src/server/challenge.ts` (rotation epoch `2026-11-26`).
 
+**Scheduler HTTP/retry semantics (audited):** the official Scheduler
+documentation (developers.reddit.com/docs/capabilities/server/scheduler,
+verified 2026-11-28) documents the cron format, the `TaskRequest` body and a
+200 response, but NOT any retry behaviour for failed tasks — no retry
+guarantee is assumed or relied upon anywhere in this implementation. The
+endpoint returns 500 only for unexpected internal failures (safe under
+either semantics: with platform retries the endpoint is idempotent via the
+owner-fenced claim; without them, recovery proceeds through the claim state
+machine, the next day's cron run and the moderator menu).
+
 **TTL / retention (audit-reviewed):** no route can target a past UTC day —
 `/internal/scheduler/daily-post`, `/internal/menu/post-create` and the
 install trigger all derive the day from the server clock (`utcDayKey()` of
@@ -757,16 +767,20 @@ re-armed (TTL refreshed) on every encounter, so retention only extends.
   and submission idempotency are keyed by `challenge:{id}` — NOT by post —
   so they can never double-count across duplicate posts.
 - **Moderator recovery (two-click confirm, same menu item):** when the menu
-  reports `uncertain`, the FIRST click arms a 2-minute override and shows
-  instructions INCLUDING THE DUPLICATE WARNING; the moderator verifies the
-  subreddit has no post for that date; the SECOND click performs one final
-  reconciliation attempt and, only if nothing is found, clears the retained
-  claim (fenced) and creates a replacement — an explicit human decision,
-  logged as `MODERATOR OVERRIDE`. **The moderator must understand before the
-  second click: if the original Reddit request was in fact accepted later
-  (in-flight when the override ran), the replacement CAN duplicate it.**
-  Verify the subreddit listing immediately before confirming, and remove one
-  post if a duplicate nevertheless appears.
+  reports `uncertain`, the FIRST click arms a 2-minute override — **bound to
+  the clicking moderator's identity** — and shows instructions INCLUDING THE
+  DUPLICATE WARNING; the moderator verifies the subreddit has no post for
+  that date; the SECOND click — **from the SAME moderator** — performs one
+  final reconciliation attempt and, only if nothing is found, clears the
+  retained claim (fenced) and creates a replacement — an explicit human
+  decision, logged as `MODERATOR OVERRIDE`. A different moderator's first
+  click re-shows the warning instead of executing the recovery (audit fix:
+  concurrent moderators can no longer accidentally consume each other's
+  override). **The moderator must understand before the second click: if the
+  original Reddit request was in fact accepted later (in-flight when the
+  override ran), the replacement CAN duplicate it.** Verify the subreddit
+  listing immediately before confirming, and remove one post if a duplicate
+  nevertheless appears.
 - A recorded post that Reddit cannot serve (deleted): status `unreachable`;
   NO automatic recreation (avoids fighting moderator intent); the moderator
   menu reports the situation instead.

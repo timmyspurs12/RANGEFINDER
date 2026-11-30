@@ -67,11 +67,13 @@
 // ====================== MODERATOR RECOVERY (override) =======================
 // The existing menu item runs a two-click confirm (no new menu items):
 //   click 1 on an uncertain day: arms an override key
-//        rf:dailypost:{subredditId}:{utcDay}:override (TTL 2 min) and shows
-//        instructions INCLUDING THE DUPLICATE WARNING ("if the original
-//        request was in fact accepted later, the replacement can duplicate
-//        it — verify r/<sub> first").
-//   click 2 (override armed): ensureDailyPostForUtcDay(…, moderatorOverride)
+//        rf:dailypost:{subredditId}:{utcDay}:override (TTL 2 min) bound to
+//        the clicking moderator's identity, and shows instructions INCLUDING
+//        THE DUPLICATE WARNING ("if the original request was in fact
+//        accepted later, the replacement can duplicate it — verify r/<sub>
+//        first").
+//   click 2 (override armed FOR THE SAME MODERATOR):
+//        ensureDailyPostForUtcDay(…, moderatorOverride)
 //        makes ONE final reconciliation attempt (adopting a found post), and
 //        only if that fails clears the retained claim — via a fenced delete —
 //        and creates a replacement AS AN EXPLICIT HUMAN DECISION. Logged
@@ -836,27 +838,39 @@ async function verifyRecordedPost(
   }
 }
 
-/** Arms the two-click moderator override (menu recovery path). */
+/**
+ * Arms the two-click moderator override for a SPECIFIC moderator (menu
+ * recovery path). AUDIT FIX: the override is identity-bound — the stored
+ * value is the arming moderator's identity — so a concurrent moderator's
+ * first click can never be consumed as another moderator's confirming
+ * second click (previously the flag was installation-wide and ANY click
+ * while armed executed the human-confirmed recovery). NX: a second arming
+ * attempt while one is live cannot steal the window.
+ */
 export async function armDailyPostOverride(
   utcDay: string,
-  opts: { deps?: DailyPostDeps; now?: number } = {}
+  opts: { deps?: DailyPostDeps; now?: number; moderator: string }
 ): Promise<void> {
   const deps = opts.deps ?? defaultDeps();
   const now = opts.now ?? Date.now();
-  await deps.redis.set(dailyPostOverrideKey(deps.namespace, utcDay), '1', {
+  await deps.redis.set(dailyPostOverrideKey(deps.namespace, utcDay), opts.moderator, {
     nx: true,
     expiration: new Date(now + DAILY_POST_OVERRIDE_TTL_SECONDS * 1000),
   });
 }
 
-/** True when a moderator override is currently armed for the day. */
+/**
+ * True when the override for the day is armed FOR THIS MODERATOR (their own
+ * first click). A different moderator sees the warning again instead of
+ * unknowingly triggering the override.
+ */
 export async function isDailyPostOverrideArmed(
   utcDay: string,
-  opts: { deps?: DailyPostDeps } = {}
+  opts: { deps?: DailyPostDeps; moderator: string }
 ): Promise<boolean> {
   const deps = opts.deps ?? defaultDeps();
   const raw = await deps.redis.get(dailyPostOverrideKey(deps.namespace, utcDay));
-  return raw === '1';
+  return raw === opts.moderator;
 }
 
 export { createPost };

@@ -56,9 +56,14 @@ menu.post('/post-create', async (c) => {
       );
     }
     if (result.status === 'uncertain') {
-      const armed = await isDailyPostOverrideArmed(utcDay);
+      // Identity-bound two-click confirm (audit fix): the confirming click
+      // must come from the SAME moderator who armed the override — a
+      // concurrent moderator's first click re-shows the warning instead of
+      // executing a human-confirmed recovery they never authorised.
+      const moderator = context.userId ?? context.username ?? 'unknown';
+      const armed = await isDailyPostOverrideArmed(utcDay, { moderator });
       if (!armed) {
-        await armDailyPostOverride(utcDay);
+        await armDailyPostOverride(utcDay, { moderator });
         // The moderator MUST see the duplicate warning BEFORE the second
         // click (review directive 3): overriding an ambiguous IN-FLIGHT
         // submission can still create a duplicate if the original Reddit

@@ -159,7 +159,9 @@ if one exists. When reconciliation cannot establish the outcome, the day
 reports `uncertain`, stays blocked for automatic creation, and a moderator
 resolves it with a two-click confirm on the existing menu item (final
 reconciliation, then — only if verified absent — a human-authorized
-replacement). **That override carries a stated risk: if the original Reddit
+replacement; **the confirm must come from the same moderator who armed the
+override**, so concurrent moderators can never trigger a recovery
+accidentally). **That override carries a stated risk: if the original Reddit
 request was accepted later, the replacement can duplicate it** — the
 moderator sees this warning before the second click. This is deliberately
 **at-most-once, not exactly-once**: a rare missing daily post recoverable in

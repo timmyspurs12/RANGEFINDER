@@ -51,7 +51,14 @@ scheduler.post('/daily-post', async (c) => {
     return c.json({}, 200);
   } catch (error) {
     console.error(`[rangefinder:dailypost] unexpected scheduler failure:`, error);
-    // A 500 asks the platform to redeliver; redelivery is idempotent by design.
+    // HTTP choice, audited 2026-11-28: the official Scheduler documentation
+    // (developers.reddit.com/docs/capabilities/server/scheduler) documents the
+    // cron format, the TaskRequest body and a 200 response, but NOT any retry
+    // behaviour for failed tasks — so NO retry guarantee is relied upon here.
+    // A 500 is safe under either semantics (with retries: this endpoint is
+    // idempotent via the owner-fenced claim; without: recovery proceeds
+    // through the claim state machine, the next day's cron run and the
+    // moderator menu — none of which depend on a retry).
     return c.json({}, 500);
   }
 });

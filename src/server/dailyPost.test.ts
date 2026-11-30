@@ -27,7 +27,9 @@ import {
   isDailyPostOverrideArmed,
 } from './core/dailyPost.ts';
 import type { DailyPostDeps, DailyPostLike, TxLike } from './core/dailyPost.ts';
+import type { DailyPostResult } from './core/dailyPost.ts';
 import { scheduledChallengeIdFor } from './challenge.ts';
+import { runInstallFlow } from './routes/triggers.ts';
 
 const NS = 't5_testsub';
 const SUB = 'RangefinderTestSub';
@@ -585,8 +587,15 @@ test('failed creation (throw) RETAINS the claim as uncertain — released only v
   assert.equal(working.submits.length, 0);
 
   // Moderator override: arm → confirm → replacement created.
-  await armDailyPostOverride(DAY0, { deps: deps2, now: NOW + DAILY_POST_STALE_MS + 60_000 });
-  assert.equal(await isDailyPostOverrideArmed(DAY0, { deps: deps2 }), true);
+  await armDailyPostOverride(DAY0, {
+    deps: deps2,
+    now: NOW + DAILY_POST_STALE_MS + 60_000,
+    moderator: 'mod-a',
+  });
+  assert.equal(
+    await isDailyPostOverrideArmed(DAY0, { deps: deps2, moderator: 'mod-a' }),
+    true
+  );
   const overridden = await ensureDailyPostForUtcDay(DAY0, {
     deps: deps2,
     now: NOW + DAILY_POST_STALE_MS + 70_000,
@@ -613,7 +622,7 @@ test('moderator override on an uncertain day with the orphan present → adopts,
     at: NOW - DAILY_POST_STALE_MS - 1000,
     owner: 'crashed-owner',
   });
-  await armDailyPostOverride(DAY0, { deps: mkDeps(redditMock, redisMock), now: NOW });
+  await armDailyPostOverride(DAY0, { deps: mkDeps(redditMock, redisMock), now: NOW, moderator: 'mod-a' });
   const result = await ensureDailyPostForUtcDay(DAY0, {
     now: NOW,
     moderatorOverride: true,
@@ -624,15 +633,32 @@ test('moderator override on an uncertain day with the orphan present → adopts,
   assert.equal(redditMock.submits.length, 0);
 });
 
-test('override arm TTL is 2 minutes and namespaced per day', async () => {
+test('override arm TTL is 2 minutes, per day, and IDENTITY-BOUND to the arming moderator', async () => {
   const { redisMock } = mkDeps();
   const deps = mkDeps(new MockReddit(), redisMock);
-  await armDailyPostOverride(DAY0, { deps, now: NOW });
+  await armDailyPostOverride(DAY0, { deps, now: NOW, moderator: 'mod-a' });
   assert.equal(
     redisMock.expiries.get(dailyPostOverrideKey(NS, DAY0)),
     NOW + DAILY_POST_OVERRIDE_TTL_SECONDS * 1000
   );
-  assert.equal(await isDailyPostOverrideArmed(DAY1, { deps }), false); // different day
+  assert.equal(
+    await isDailyPostOverrideArmed(DAY0, { deps, moderator: 'mod-a' }),
+    true
+  );
+  // A different moderator has NOT armed: their first click must never
+  // consume the override (audit fix — concurrent-moderator safety).
+  assert.equal(
+    await isDailyPostOverrideArmed(DAY0, { deps, moderator: 'mod-b' }),
+    false
+  );
+  // mod-b attempting to arm cannot steal mod-a's live window (NX).
+  await armDailyPostOverride(DAY0, { deps, now: NOW, moderator: 'mod-b' });
+  assert.equal(
+    await isDailyPostOverrideArmed(DAY0, { deps, moderator: 'mod-a' }),
+    true,
+    'original arming moderator keeps the window'
+  );
+  assert.equal(await isDailyPostOverrideArmed(DAY1, { deps, moderator: 'mod-a' }), false); // different day
 });
 
 test('legacy claim (earlier revision, no phase/owner) with postId → honoured as done', async () => {
@@ -838,4 +864,90 @@ test('REFRESH FENCE B: WATCH/EXEC abort in the no-snapshot failure path — no f
   );
   assert.equal(result.status, 'uncertain');
   assert.equal(reddit.submits.length, 0, 'no replacement post was submitted');
+});
+
+// ============ install-trigger audit: parse-first + truthful responses =======
+// Regression for the audit finding: the OLD handler ran ensure() BEFORE
+// parsing the request body, so a malformed/missing body could produce a
+// "Failed to create challenge post" response AFTER the post had already been
+// created (the parse throw landed in the catch). The fixed flow parses
+// tolerantly FIRST, runs the idempotent side effect SECOND, and answers
+// truthfully. The trigger type (OnAppInstallRequest = AppInstall &
+// {type:'AppInstall'}, @devvit/shared/types/triggers.d.ts) is logging-only.
+
+const makeFlow = (overrides?: {
+  parseBody?: () => Promise<{ type?: string } | null>;
+  ensure?: (day: string, opts?: { reason?: 'install' }) => Promise<DailyPostResult>;
+}) => {
+  const calls: string[] = [];
+  const ensureCalls: Array<{ day: string; opts?: { reason?: 'install' } }> = [];
+  const flow = {
+    utcDay: DAY0,
+    subredditName: SUB,
+    parseBody:
+      overrides?.parseBody ??
+      (async () => {
+        calls.push('parse');
+        return { type: 'AppInstall' };
+      }),
+    ensure:
+      overrides?.ensure ??
+      (async (day: string, opts?: { reason?: 'install' }) => {
+        calls.push('ensure');
+        ensureCalls.push({ day, opts });
+        return {
+          status: 'created' as const,
+          postId: 't3_install',
+          challengeId: CH0,
+        };
+      }),
+  };
+  return { flow, calls, ensureCalls };
+};
+
+test('INSTALL FLOW ordering: the body is parsed BEFORE the side effect (audit regression)', async () => {
+  const { flow, calls } = makeFlow();
+  const outcome = await runInstallFlow(flow);
+  assert.deepEqual(calls, ['parse', 'ensure'], 'parse must run before ensure');
+  assert.equal(outcome.status, 200);
+  assert.match(JSON.stringify(outcome.body), /created/);
+  assert.match(JSON.stringify(outcome.body), /trigger: AppInstall/);
+});
+
+test('INSTALL FLOW: a malformed/missing body must NOT fail the install nor misreport a creation', async () => {
+  // parseBody throws (e.g. c.req.json() on a malformed body) — the flow
+  // tolerates it and STILL creates the post; the response must be SUCCESS
+  // without a trigger type, never a false "Failed to create challenge post".
+  const { flow, ensureCalls } = makeFlow({
+    parseBody: async () => {
+      throw new Error('Unexpected end of JSON input (mock)');
+    },
+  });
+  const outcome = await runInstallFlow(flow);
+  assert.equal(outcome.status, 200);
+  const body = JSON.stringify(outcome.body);
+  assert.match(body, /created/); // truthful about the side effect
+  assert.ok(!body.includes('Failed to create challenge post'));
+  assert.ok(!body.includes('trigger:'), 'no type is claimed when the body was unparseable');
+  assert.equal(ensureCalls.length, 1); // the install still proceeds
+});
+
+test('INSTALL FLOW: uncertain outcome surfaces the moderator-recovery path with a 400', async () => {
+  const { flow, calls } = makeFlow({
+    ensure: async () => {
+      calls.push('ensure');
+      return {
+        status: 'uncertain' as const,
+        postId: null,
+        challengeId: CH0,
+        message: 'reconciliation found nothing (mock)',
+      };
+    },
+  });
+  const outcome = await runInstallFlow(flow);
+  assert.equal(outcome.status, 400);
+  const body = JSON.stringify(outcome.body);
+  assert.match(body, /UNCERTAIN/);
+  assert.match(body, /moderator menu item to recover/);
+  assert.deepEqual(calls, ['parse', 'ensure']);
 });
