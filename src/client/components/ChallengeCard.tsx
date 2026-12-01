@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type React from 'react';
 import { formatQuantity } from '../../shared/api';
-import type { ChallengePublic, DateStamp } from '../../shared/api';
+import type { ChallengePublic } from '../../shared/api';
 import {
   caughtScorePreview,
   formatPreviewPoints,
@@ -17,8 +17,6 @@ type ChallengeCardProps = {
   u: number;
   disabled: boolean;
   onChange: (l: number, u: number) => void;
-  /** Server-derived challenge-day stamp; when stale the kick says whose day it is. */
-  dateStamp?: DateStamp | undefined;
 };
 
 type Editing = 'lower' | 'upper' | null;
@@ -44,7 +42,6 @@ export const ChallengeCard = ({
   u,
   disabled,
   onChange,
-  dateStamp,
 }: ChallengeCardProps) => {
   const [editing, setEditing] = useState<Editing>(null);
   const [draft, setDraft] = useState('');
@@ -195,26 +192,14 @@ export const ChallengeCard = ({
 
   return (
     <div style={{ display: 'contents' }}>
-      <header className="rf-g-top">
-        <div style={{ minWidth: 0 }}>
-          <p className="rf-kick" style={{ margin: 0 }}>
-            {dateStamp?.stale
-              ? `The ${dateStamp.label} measurement`
-              : 'Today’s measurement'}{' '}
-            · log scale {challenge.minLabel}–{challenge.maxLabel}
-          </p>
-          <h2 className="rf-q">{challenge.prompt}</h2>
-        </div>
-      </header>
-
-      <div className="rf-counters" aria-hidden="false">
-        {readout('lower', 'Lower bound', lowerVal, 'rf-edit-low')}
-        <div className="rf-c-joint" aria-hidden="true">
-          <i />
-          <i />
-        </div>
-        {readout('upper', 'Upper bound', upperVal, 'rf-edit-high')}
-      </div>
+      {/* Question card — the server's prompt, answer never present */}
+      <section className="rf-qcard">
+        <p className="rf-qcard-kick">TODAY’S QUESTION</p>
+        <h2 className="rf-q">{challenge.prompt}</h2>
+        <p className="rf-qcard-scale">
+          Log scale {challenge.minLabel}–{challenge.maxLabel}
+        </p>
+      </section>
 
       {invalid !== null ? (
         <p id="rf-edit-err" className="rf-c-err" role="alert">
@@ -222,74 +207,78 @@ export const ChallengeCard = ({
         </p>
       ) : null}
 
-      <RangeDial
-        a={challenge.domain.a}
-        b={challenge.domain.b}
-        l={l}
-        u={u}
-        disabled={disabled}
-        onChange={onChange}
-      />
+      {/* MEASUREMENT PANEL — the visual centre of the screen */}
+      <section className="rf-panel" aria-label="Measurement panel">
+        <RangeDial
+          a={challenge.domain.a}
+          b={challenge.domain.b}
+          l={l}
+          u={u}
+          disabled={disabled}
+          onChange={onChange}
+        />
 
-      <div className="rf-rulerzone">
-        <div className="rf-ruler" aria-hidden="true">
-          {decades.map((t) => (
-            <span key={t}>{formatQuantity(Math.pow(10, t))}</span>
-          ))}
+        <div className="rf-rulerzone">
+          <div className="rf-ruler" aria-hidden="true">
+            {decades.map((t) => (
+              <span key={t}>{formatQuantity(Math.pow(10, t))}</span>
+            ))}
+          </div>
         </div>
-      </div>
 
-      <div className="rf-shift">
-        <span className="rf-shift-label">Shift window</span>
-        <div className="rf-shift-actions">
-          <button
-            type="button"
-            className="rf-nudge"
-            onClick={() => shiftWindow(-1)}
-            disabled={shiftDisabled}
-            aria-label="Shift the window left by 0.05 decades"
-          >
-            ◀ 0.05
-          </button>
-          <button
-            type="button"
-            className="rf-nudge"
-            onClick={() => shiftWindow(1)}
-            disabled={shiftDisabled}
-            aria-label="Shift the window right by 0.05 decades"
-          >
-            0.05 ▶
-          </button>
+        <div className="rf-counters" aria-hidden="false">
+          {readout('lower', 'Lower', lowerVal, 'rf-edit-low')}
+          <div className="rf-c-joint" aria-hidden="true">
+            <i />
+            <i />
+          </div>
+          {readout('upper', 'Upper', upperVal, 'rf-edit-high')}
         </div>
-      </div>
 
-      <div className="rf-preview" aria-live="polite">
+        <p className="rf-width-chip" aria-live="polite">
+          <span>INTERVAL WIDTH</span>
+          <b>{width.toFixed(2)} dec</b>
+        </p>
+
         <div className="rf-prev-row">
-          <span className="rf-prev-cell">
-            <span className="rf-prev-lab">Range width</span>
-            <span className="rf-prev-num">{width.toFixed(2)} dec</span>
+          <span className="rf-prev-cell rf-prev-catch">
+            <span className="rf-prev-lab">If caught</span>
+            <span className="rf-prev-num">{formatPreviewPoints(ifCaught)}</span>
+          </span>
+          <span className="rf-prev-cell rf-prev-outside">
+            <span className="rf-prev-lab">If just outside</span>
+            <span className="rf-prev-num">{ifOutside.toFixed(1)}</span>
           </span>
           <span className="rf-prev-band">
             <span className="rf-prev-lab">Precision</span>
             <span className="rf-prev-num">{band.label}</span>
-            <span className="rf-prev-meter" aria-hidden="true">
-              <i style={{ left: `${band.fraction * 100}%` }} />
-            </span>
-          </span>
-          <span className="rf-prev-cell rf-prev-catch">
-            <span className="rf-prev-lab">If caught</span>
-            <span className="rf-prev-num">{formatPreviewPoints(ifCaught)} pts</span>
-          </span>
-          <span className="rf-prev-cell rf-prev-outside">
-            <span className="rf-prev-lab">If just outside</span>
-            <span className="rf-prev-num">{ifOutside.toFixed(1)} pts</span>
           </span>
         </div>
-        <p className="rf-prev-note">
-          Risk figures come from the approved scoring formula at your current bounds — never from
-          the answer. A miss farther out scores lower.
-        </p>
-      </div>
+
+        <div className="rf-shift">
+          <span className="rf-shift-label">Shift window</span>
+          <div className="rf-shift-actions">
+            <button
+              type="button"
+              className="rf-nudge"
+              onClick={() => shiftWindow(-1)}
+              disabled={shiftDisabled}
+              aria-label="Shift the window left by 0.05 decades"
+            >
+              ◀ 0.05
+            </button>
+            <button
+              type="button"
+              className="rf-nudge"
+              onClick={() => shiftWindow(1)}
+              disabled={shiftDisabled}
+              aria-label="Shift the window right by 0.05 decades"
+            >
+              0.05 ▶
+            </button>
+          </div>
+        </div>
+      </section>
 
       <p className="rf-howto">
         Drag the <b>L</b> and <b>R</b> handles (arrow keys fine-step, Shift jumps further), use the{' '}

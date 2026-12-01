@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ErrorResponse, LeaderboardEntry, LeaderboardResponse } from '../../shared/api';
 import { formatUtcDayLabel } from '../../shared/dayKey';
+import { BottomNav } from './BottomNav';
+import { CrownIcon, initialsFor, RetryIcon, UserCircleIcon } from './icons';
+import { IdentityHeader } from './IdentityHeader';
 
 type LeaderboardProps = {
   onClose: () => void;
+  /** The viewer's resolved public username (header), null when unknown. */
+  viewerName: string | null | undefined;
+  /** Signed-in state — controls the identity header's honest greeting. */
+  loggedIn: boolean;
+  /** A finalized result exists for the viewer (enables the result nav stage). */
+  hasResult: boolean;
 };
 
 type LoadState =
@@ -12,17 +21,20 @@ type LoadState =
   | { status: 'ready'; data: LeaderboardResponse };
 
 /**
- * Phase C — the daily community leaderboard, presented as a modal overlay in
- * the approved Alpine Precision language (graphite panel, brass accents,
- * mineral-green wins, warm-ivory text). Every number comes from the server's
- * /api/leaderboard read model: ranks, resolved public usernames (or neutral
- * fallback labels) and the exact approved scores. No redesign of the game —
- * this opens from the result screen's LEADERBOARD action and closes back to it.
+ * Phase D — the daily community leaderboard per the reference designs
+ * (Main.pdf: top-10 + outside-top-10 states; Stage3-States.pdf: loading /
+ * empty / error). A full-height panel on mobile, a centred card on desktop.
+ * Every number comes from the server's /api/leaderboard read model: ranks,
+ * resolved public usernames (or neutral fallback labels) and exact scores.
+ * No fabricated users, ranks or scores anywhere; raw Reddit user IDs never
+ * reach this component.
  */
-export const Leaderboard = ({ onClose }: LeaderboardProps) => {
+export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: LeaderboardProps) => {
   const sheetRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLOListElement | null>(null);
+  const pinnedRef = useRef<HTMLDivElement | null>(null);
   const [state, setState] = useState<LoadState>({ status: 'loading' });
-  const [attempt, setAttempt] = useState(0);
+  const [pulse, setPulse] = useState(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -66,85 +78,150 @@ export const Leaderboard = ({ onClose }: LeaderboardProps) => {
 
   useEffect(() => {
     void load();
-  }, [load, attempt]);
+  }, [load]);
 
-  const dayLabel =
-    state.status === 'ready' ? formatUtcDayLabel(Date.parse(`${state.data.day}T00:00:00Z`)) : null;
-  const viewerInTop10 = state.status === 'ready' && state.data.entries.some((e) => e.isViewer);
+  const data = state.status === 'ready' ? state.data : null;
+  const viewerInList = data?.entries.some((e) => e.isViewer) ?? false;
+  const viewerOutside = Boolean(data?.viewer) && !viewerInList;
+  // Layout C (podium + rows 4+) when the viewer is inside the top 10 or not
+  // on the board at all; layout D (full list + pinned row) when outside.
+  const showPodium = data !== null && data.total > 0 && !viewerOutside;
+  const dayLabel = data ? formatUtcDayLabel(Date.parse(`${data.day}T00:00:00Z`)) : null;
+
+  /** MY POSITION — scrolls the list to the viewer's row / pulses the pinned row. */
+  const myPosition = (): void => {
+    if (!data) return;
+    // setState fires from rAF/timeouts (never synchronously in an effect).
+    const flash = (): void => {
+      setPulse(true);
+      window.setTimeout(() => setPulse(false), 1200);
+    };
+    if (viewerOutside) {
+      pinnedRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      window.requestAnimationFrame(flash);
+      return;
+    }
+    const row = listRef.current?.querySelector('.rf-lb-row.is-viewer');
+    if (row) {
+      row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      window.requestAnimationFrame(flash);
+    }
+  };
 
   return (
-    <div className="rf-modal-wrap" role="dialog" aria-modal="true" aria-label="Daily community leaderboard">
+    <div className="rf-modal-wrap rf-lb-wrap" role="dialog" aria-modal="true" aria-label="Daily community leaderboard">
       <div className="rf-modal-backdrop" onClick={onClose} />
       <div className="rf-modal rf-lb" ref={sheetRef} tabIndex={-1}>
-        <div className="rf-modal-head">
-          <span className="rf-modal-title">Community Standings</span>
-          <button type="button" className="rf-modal-close" onClick={onClose} aria-label="Close">
-            ✕
-          </button>
-        </div>
-        <p className="rf-lb-day">
-          {dayLabel ? (
-            <>
-              TODAY’S CHALLENGE · <b>{dayLabel}</b> UTC
-            </>
-          ) : (
-            'TODAY’S CHALLENGE'
-          )}
+        <button type="button" className="rf-modal-close rf-lb-close" onClick={onClose} aria-label="Close the leaderboard">
+          ✕
+        </button>
+
+        <IdentityHeader
+          name={viewerName}
+          loggedIn={loggedIn}
+          chip={
+            data ? (
+              <span className="rf-players-chip">
+                <b>[{data.total}]</b> players
+              </span>
+            ) : null
+          }
+        />
+
+        <h1 className="rf-screen-title">LEADERBOARD</h1>
+        <p className="rf-screen-date">
+          Today · UTC {dayLabel ?? '—'}
+          <span className="rf-screen-rule" aria-hidden="true" />
         </p>
 
         {state.status === 'loading' ? (
-          <div className="rf-lb-state" aria-live="polite">
-            <span className="rf-lb-pulse" aria-hidden="true" />
-            <p>Reading the standings…</p>
+          <div className="rf-lb-skeleton" aria-live="polite" aria-label="Loading the standings">
+            {Array.from({ length: 6 }, (_, i) => (
+              <div className="rf-lb-sk-row" key={i} aria-hidden="true">
+                <span className="rf-lb-sk-rank" />
+                <span className="rf-lb-sk-avatar" />
+                <span className="rf-lb-sk-name" />
+                <span className="rf-lb-sk-score" />
+              </div>
+            ))}
           </div>
         ) : null}
 
         {state.status === 'error' ? (
           <div className="rf-lb-state" aria-live="polite">
-            <p className="rf-lb-err">Standings are unavailable right now — {state.message}</p>
+            <p className="rf-lb-err-title">Can’t reach the leaderboard</p>
+            <p className="rf-lb-sub">Check your connection and try again.</p>
             <button
               type="button"
-              className="rf-btn-ghost"
+              className="rf-btn rf-lb-retry"
               onClick={() => {
                 setState({ status: 'loading' });
-                setAttempt((n) => n + 1);
+                void load();
               }}
             >
-              TRY AGAIN
+              <RetryIcon size={18} />
+              Retry
             </button>
           </div>
         ) : null}
 
-        {state.status === 'ready' && state.data.total === 0 ? (
+        {state.status === 'ready' && data !== null && data.total === 0 ? (
           <div className="rf-lb-state" aria-live="polite">
-            <p>
-              <b>No readings locked yet today.</b>
-            </p>
-            <p className="rf-lb-sub">Lock an estimate on the measurement screen to claim the first row.</p>
+            <p className="rf-lb-err-title">No readings yet</p>
+            <p className="rf-lb-sub">Be the first to submit today’s challenge.</p>
+            <button type="button" className="rf-btn rf-lb-retry" onClick={onClose}>
+              Play today’s challenge
+            </button>
           </div>
         ) : null}
 
-        {state.status === 'ready' && state.data.total > 0 ? (
+        {data !== null && data.total > 0 ? (
           <>
-            <ol className="rf-lb-rows">
-              {state.data.entries.map((e) => (
-                <BoardRow key={`${e.rank}-${e.fallbackLabel}-${e.score}`} entry={e} />
+            {showPodium ? (
+              <button
+                type="button"
+                className="rf-lb-mypos"
+                onClick={myPosition}
+                disabled={!viewerInList}
+                aria-disabled={!viewerInList}
+              >
+                My position
+              </button>
+            ) : null}
+
+            {showPodium ? (
+              <div className={`rf-podium${pulse ? ' is-pulsing' : ''}`}>
+                {data.entries.slice(0, 3).map((e, i) => (
+                  <PodiumSpot key={`${e.rank}-${e.name ?? e.fallbackLabel}`} entry={e} place={i} />
+                ))}
+              </div>
+            ) : null}
+
+            <ol className={`rf-lb-list${showPodium ? '' : ' is-full'}`} ref={listRef}>
+              {(showPodium ? data.entries.slice(3) : data.entries).map((e, i, arr) => (
+                <BoardRow
+                  key={`${e.rank}-${e.name ?? e.fallbackLabel}-${i}`}
+                  entry={e}
+                  tied={i > 0 && arr[i - 1]!.score === e.score}
+                />
               ))}
             </ol>
-            {state.data.viewer && !viewerInTop10 ? (
+
+            {data.viewer && viewerOutside ? (
               <>
                 <div className="rf-lb-gap" aria-hidden="true">
                   <span />
                   <span />
                   <span />
                 </div>
-                <ol className="rf-lb-rows is-viewer-solo">
-                  <BoardRow entry={state.data.viewer} />
-                </ol>
+                <div className={`rf-lb-pinned${pulse ? ' is-pulsing' : ''}`} ref={pinnedRef}>
+                  <BoardRow entry={data.viewer} tied={false} pinned />
+                </div>
               </>
             ) : null}
+
             <p className="rf-lb-total">
-              <b>{state.data.total}</b> {state.data.total === 1 ? 'player' : 'players'} with locked readings
+              <b>{data.total}</b> {data.total === 1 ? 'player' : 'players'} with locked readings
               today
             </p>
             <p className="rf-lb-note">
@@ -154,22 +231,83 @@ export const Leaderboard = ({ onClose }: LeaderboardProps) => {
             </p>
           </>
         ) : null}
+
+        <BottomNav
+          active="leaderboard"
+          hasResult={hasResult}
+          onLeaderboard={onClose}
+          onExitOverlay={onClose}
+          onResult={onClose}
+        />
       </div>
     </div>
   );
 };
 
-/** One board row — rank medal, resolved name (or fallback), exact score. */
-const BoardRow = ({ entry }: { entry: LeaderboardEntry }) => {
-  const medal = entry.rank <= 3 ? ` rf-lb-medal-${entry.rank}` : '';
+/** Podium column — 1st centre (crown, orange), 2nd left (teal), 3rd right (blue). */
+const PodiumSpot = ({ entry, place }: { entry: LeaderboardEntry; place: number }) => {
+  const placeClass = [' is-first', ' is-second', ' is-third'][place];
+  const initials = entry.name ? initialsFor(entry.name) : null;
   return (
-    <li className={`rf-lb-row${entry.isViewer ? ' is-viewer' : ''}${medal}`}>
-      <span className="rf-lb-rank" aria-label={`rank ${entry.rank}`}>
-        {entry.rank}
+    <div className={`rf-pod${placeClass}${entry.isViewer ? ' is-viewer' : ''}`}>
+      {place === 0 ? (
+        <span className="rf-pod-crown" aria-hidden="true">
+          <CrownIcon size={20} />
+        </span>
+      ) : (
+        <span className="rf-pod-badge" aria-hidden="true">
+          {entry.rank}
+        </span>
+      )}
+      <span className={`rf-pod-avatar${initials ? '' : ' is-generic'}`} aria-hidden="true">
+        {initials ?? <UserCircleIcon size={22} />}
+      </span>
+      <span className="rf-pod-name">{entry.isViewer ? 'You' : entry.name ? `u/${entry.name}` : entry.fallbackLabel}</span>
+      <span className="rf-pod-score">{entry.score.toFixed(1)}</span>
+    </div>
+  );
+};
+
+/** One ranked row — rank (with '=' tie prefix), avatar, name, exact score. */
+const BoardRow = ({
+  entry,
+  tied,
+  pinned,
+}: {
+  entry: LeaderboardEntry;
+  tied: boolean;
+  pinned?: boolean | undefined;
+}) => {
+  const initials = entry.name ? initialsFor(entry.name) : null;
+  return (
+    <li
+      className={[
+        'rf-lb-row',
+        entry.isViewer ? 'is-viewer' : '',
+        pinned ? 'is-pinned' : '',
+        entry.rank <= 3 ? `rf-lb-medal-${entry.rank}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
+      <span className="rf-lb-rank" aria-label={`rank ${entry.rank}${tied ? ', tied' : ''}`}>
+        {tied ? `=${entry.rank}` : entry.rank}
+      </span>
+      <span className={`rf-lb-avatar${initials ? '' : ' is-generic'}`} aria-hidden="true">
+        {initials ?? <UserCircleIcon size={18} />}
       </span>
       <span className="rf-lb-name">
-        {entry.isViewer ? <span className="rf-lb-you">YOU</span> : null}
-        {entry.name ?? (entry.isViewer ? null : entry.fallbackLabel)}
+        <span className="rf-lb-nametext">
+          {entry.isViewer ? (
+            <>
+              <span className="rf-lb-you">YOU</span>
+              {entry.name ? `u/${entry.name}` : null}
+            </>
+          ) : (
+            entry.name ?? entry.fallbackLabel
+          )}
+        </span>
+        <span className="rf-lb-subline">aggregate score</span>
       </span>
       <span className={`rf-lb-score${entry.score < 0 ? ' is-negative' : ''}`}>
         {entry.score.toFixed(1)}

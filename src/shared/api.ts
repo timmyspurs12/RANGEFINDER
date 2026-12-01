@@ -49,6 +49,13 @@ export type StateResponse = {
    * percentile is null below the visibility threshold.
    */
   daily?: { players: number; percentile: number | null };
+  /**
+   * Phase D — the signed-in viewer's own PUBLIC username (no u/ prefix) for
+   * the identity header, resolved server-side via the documented Devvit API.
+   * ADDITIVE optional field: null/absent means unresolved (generic player
+   * glyph in the header) — a Reddit user ID is NEVER sent to the client.
+   */
+  viewerName?: string | null;
 };
 
 /**

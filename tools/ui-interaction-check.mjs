@@ -332,11 +332,9 @@ if (lbButton) {
   const panel = await page.evaluate(() => {
     const modal = document.querySelector('.rf-lb');
     if (!modal) return { open: false };
-    const rows = [
-      ...document.querySelectorAll('.rf-lb-rows:not(.is-viewer-solo) .rf-lb-row'),
-    ];
+    const rows = [...document.querySelectorAll('.rf-lb-list .rf-lb-row')];
     const total = document.querySelector('.rf-lb-total')?.textContent ?? '';
-    const day = document.querySelector('.rf-lb-day')?.textContent ?? '';
+    const day = document.querySelector('.rf-lb .rf-screen-date')?.textContent ?? '';
     const viewerRows = [...document.querySelectorAll('.rf-lb-row.is-viewer')];
     const viewerRank = viewerRows[0]?.querySelector('.rf-lb-rank')?.textContent ?? '';
     const medals = [...modal.querySelectorAll('.rf-lb-medal-1, .rf-lb-medal-2, .rf-lb-medal-3')].length;

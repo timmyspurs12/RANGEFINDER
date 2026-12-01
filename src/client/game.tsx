@@ -1,6 +1,7 @@
 import './index.css';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type React from 'react';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type {
@@ -12,7 +13,9 @@ import type {
   SubmitResponse,
 } from '../shared/api';
 import { formatUtcDayLabel } from '../shared/dayKey';
+import { BottomNav } from './components/BottomNav';
 import { ChallengeCard } from './components/ChallengeCard';
+import { IdentityHeader } from './components/IdentityHeader';
 import { Leaderboard } from './components/Leaderboard';
 import { ShareSheet } from './components/ShareSheet';
 import { ResultReveal } from './components/ResultReveal';
@@ -29,7 +32,9 @@ type GameMode = {
   u: number;
   message: string | null;
   /** The challenge's own day stamp (server-derived) — never the live clock. */
-  stamp: DateStamp | null;
+  stamp: (DateStamp & { iso: string }) | null;
+  /** The signed-in viewer's resolved public username (null when unknown). */
+  viewerName: string | null;
 };
 
 const DEFAULT_VIEW = { l: 3.0, u: 5.0 }; // centred, wide start (never leaks the answer)
@@ -62,6 +67,7 @@ export const App = () => {
     u: DEFAULT_VIEW.u,
     message: null,
     stamp: null,
+    viewerName: null,
   });
   const draftTimer = useRef<number | null>(null);
   const dirtyRef = useRef(false);
@@ -88,7 +94,9 @@ export const App = () => {
               ? formatUtcDayLabel(Date.parse(data.day))
               : formatUtcDayLabel(Date.parse(data.today)),
             stale: data.day !== null && data.day !== data.today,
+            iso: data.day ?? data.today,
           },
+          viewerName: data.viewerName ?? null,
         });
         setDaily(data.daily);
       } catch (err) {
@@ -255,14 +263,21 @@ export const App = () => {
     );
   }
 
-  const header = (
-    <header className="rf-nameplate">
-      <span className="rf-brand">RANGEFINDER</span>
-      <span className="rf-rule" aria-hidden="true" />
-      <span className="rf-meta">
-        {mode.stamp ? mode.stamp.label : formatUtcDayLabel()}
-      </span>
-    </header>
+  // Phase D — compact player identity header + screen heading block (the
+  // reference layout): avatar + greeting + status chip, then the stage title
+  // with the challenge's own UTC date rule.
+  const stampIso = mode.stamp?.iso ?? null;
+  const heading = (title: string) => (
+    <>
+      <h1 className="rf-screen-title">{title}</h1>
+      <p className="rf-screen-date">
+        {mode.stamp?.stale ? 'That day' : 'Today'} · UTC {stampIso ?? '—'}
+        <span className="rf-screen-rule" aria-hidden="true" />
+      </p>
+    </>
+  );
+  const identity = (chip: React.ReactNode) => (
+    <IdentityHeader name={mode.viewerName} loggedIn={mode.loggedIn} chip={chip} />
   );
   const staleNotice =
     mode.stamp && mode.stamp.stale ? (
@@ -276,14 +291,18 @@ export const App = () => {
     return (
       <div className="rf-app">
         <div className="rf-body">
-        {header}
+        {identity(
+          <span className={`rf-status-chip ${mode.result.caught ? 'is-caught' : 'is-missed'}`}>
+            {mode.result.caught ? 'CAUGHT' : 'MISSED'}
+          </span>
+        )}
         {staleNotice}
+        {heading('RESULT')}
         <ResultReveal
           challenge={mode.challenge}
           result={mode.result}
           alreadySubmitted={mode.alreadySubmitted}
           daily={daily}
-          dateStamp={mode.stamp ?? undefined}
           onShare={() => setShareOpen(true)}
           onLeaderboard={() => setLbOpen(true)}
         />
@@ -291,6 +310,13 @@ export const App = () => {
           New challenges daily. Discuss the answer in the comments — no spoilers for late players,
           please.
         </p>
+        <BottomNav
+          active="result"
+          hasResult
+          onLeaderboard={() => setLbOpen(true)}
+          onExitOverlay={() => setLbOpen(false)}
+          onResult={() => setLbOpen(false)}
+        />
         {shareOpen ? (
           <ShareSheet
             challenge={mode.challenge}
@@ -300,7 +326,14 @@ export const App = () => {
             onClose={() => setShareOpen(false)}
           />
         ) : null}
-        {lbOpen ? <Leaderboard onClose={() => setLbOpen(false)} /> : null}
+        {lbOpen ? (
+          <Leaderboard
+            viewerName={mode.viewerName}
+            loggedIn={mode.loggedIn}
+            hasResult
+            onClose={() => setLbOpen(false)}
+          />
+        ) : null}
         </div>
       </div>
     );
@@ -309,15 +342,19 @@ export const App = () => {
   return (
     <div className="rf-app">
       <div className="rf-body">
-      {header}
+      {identity(
+        mode.loggedIn ? (
+          <span className="rf-status-chip is-open">NOT SUBMITTED</span>
+        ) : undefined
+      )}
       {staleNotice}
+      {heading('DAILY CHALLENGE')}
       <ChallengeCard
         challenge={mode.challenge}
         l={mode.l}
         u={mode.u}
         disabled={mode.phase === 'submitting'}
         onChange={onDialChange}
-        dateStamp={mode.stamp ?? undefined}
       />
       {mode.phase === 'failed' && mode.message ? (
         <p
@@ -357,15 +394,31 @@ export const App = () => {
         ) : armed ? (
           '▸▸ Tap again to confirm'
         ) : mode.phase === 'ready' ? (
-          'Hold to lock'
+          'HOLD TO LOCK IN'
         ) : (
           'Lock estimate'
         )}
       </button>
+      <p className="rf-privacy-note">Answer stays hidden until reveal</p>
       {!mode.loggedIn ? (
         <p className="rf-hint" style={{ textAlign: 'center' }}>
           Sign in to Reddit to lock an estimate and record your result.
         </p>
+      ) : null}
+      <BottomNav
+        active="challenge"
+        hasResult={false}
+        onLeaderboard={() => setLbOpen(true)}
+        onExitOverlay={() => setLbOpen(false)}
+        onResult={() => setLbOpen(false)}
+      />
+      {lbOpen ? (
+        <Leaderboard
+          viewerName={mode.viewerName}
+          loggedIn={mode.loggedIn}
+          hasResult={mode.result !== null}
+          onClose={() => setLbOpen(false)}
+        />
       ) : null}
       </div>
     </div>

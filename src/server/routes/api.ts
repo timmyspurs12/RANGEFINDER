@@ -106,6 +106,23 @@ api.get('/state', async (c) => {
     }
   }
 
+  // Phase D — the signed-in viewer's own PUBLIC username for the identity
+  // header, via the documented Devvit API (resolves undefined for logged-out
+  // renders). ADDITIVE optional contract field (like `daily` before it): the
+  // client treats absence/null as "unresolved" and renders a generic player
+  // glyph — nothing breaks when the field is missing. Read failure degrades
+  // to null; only the public username is ever exposed, never the user ID.
+  let viewerName: string | null = null;
+  if (loggedIn) {
+    try {
+      const name = await reddit.getCurrentUsername();
+      viewerName = typeof name === 'string' && name.length > 0 ? name : null;
+    } catch (error) {
+      console.warn(`Viewer name read failed for post ${postId}:`, error);
+      viewerName = null;
+    }
+  }
+
   return c.json<StateResponse>({
     type: 'state',
     challenge: toPublic(challenge),
@@ -116,6 +133,7 @@ api.get('/state', async (c) => {
     day: challengeDay,
     today: todayIso,
     daily,
+    viewerName,
   });
 });
 
