@@ -1,9 +1,10 @@
 import { Hono } from 'hono';
-import { context, redis } from '@devvit/web/server';
+import { context, reddit, redis } from '@devvit/web/server';
 import type {
   DraftRequest,
   DraftResponse,
   ErrorResponse,
+  LeaderboardResponse,
   ScoreRecord,
   StateResponse,
   SubmitRequest,
@@ -14,6 +15,7 @@ import type { ChallengeDef } from '../challenge';
 import { utcDayKey } from '../../shared/dayKey';
 import { validateInterval } from '../scoring';
 import { buildRecord } from '../record';
+import { fetchDailyLeaderboard, resolveNames, shapeLeaderboard } from '../leaderboard';
 import {
   getDailyStats,
   getDraft,
@@ -192,6 +194,12 @@ api.post('/submit', async (c) => {
 
   // Idempotency fast path: if this user already finalized, return the stored
   // authoritative record — never score again (SPEC AC-6/7).
+  //
+  // Phase C: the exact UTC challenge day comes from the post's own postData
+  // (the same server-derived stamp /api/state serves) — never from the
+  // client. It scopes the leaderboard entry written inside the finalize
+  // transaction and is stamped onto the persisted record for exact erasure.
+  const challengeDay = resolveChallengeDay(context.postData, challenge.id, utcDayKey());
   try {
     const prior = await getSubmission(redis, challenge.id, userId);
     if (prior) {
@@ -204,7 +212,7 @@ api.post('/submit', async (c) => {
     }
 
     const record = buildRecord(challenge, v.l, v.u, Date.now());
-    const outcome = await submitEstimate(redis, challenge.id, userId, record);
+    const outcome = await submitEstimate(redis, challenge.id, userId, record, challengeDay);
     if (outcome.status === 'duplicate') {
       return c.json<SubmitResponse>({
         type: 'submit',
@@ -255,13 +263,84 @@ api.post('/erase', async (c) => {
     );
   }
   const challenge = activeChallenge();
+  // Phase C — the board day is resolved from the post (and the stored
+  // record's own day stamp, inside eraseUser) so the caller's leaderboard
+  // entries are removed together with the rest of their data.
+  const challengeDay = resolveChallengeDay(context.postData, challenge.id, utcDayKey());
   try {
-    await eraseUser(redis, challenge.id, userId);
+    await eraseUser(redis, challenge.id, userId, challengeDay);
     return c.json({ status: 'ok', erased: true });
   } catch (error) {
     console.error(`Erase failed for post ${postId}:`, error);
     return c.json<ErrorResponse>(
       { status: 'error', message: 'erase failed — your data was NOT removed. Please try again.' },
+      503
+    );
+  }
+});
+
+/**
+ * Phase C — the DAILY COMMUNITY LEADERBOARD for this post's exact challenge
+ * day. Identity, challenge and day all come from the authenticated server
+ * context (never the query string — a client-supplied day or id would let a
+ * request probe arbitrary boards). Every ranking decision happens here: the
+ * client receives ranks, resolved public usernames (or neutral fallback
+ * labels) and scores only — Reddit user IDs and answer values never appear in
+ * the payload. A leaderboard read failure degrades to a structured error the
+ * client renders as its error state.
+ */
+api.get('/leaderboard', async (c) => {
+  const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'postId is required' }, 400);
+  }
+  if (!userId) {
+    return c.json<ErrorResponse>(
+      { status: 'error', message: 'sign in to Reddit to see the standings' },
+      401
+    );
+  }
+  const challenge = activeChallenge();
+  const challengeDay = resolveChallengeDay(context.postData, challenge.id, utcDayKey());
+  if (!challengeDay) {
+    // Legacy post whose challenge sits outside the rotation — there is no
+    // honest board to show, so none is invented.
+    return c.json<ErrorResponse>(
+      { status: 'error', message: 'no standings for this challenge' },
+      409
+    );
+  }
+  try {
+    const data = await fetchDailyLeaderboard(redis, challenge.id, challengeDay, userId);
+    if (!data) {
+      return c.json<ErrorResponse>(
+        { status: 'error', message: 'standings are unavailable right now' },
+        503
+      );
+    }
+    const memberIds = new Set<string>([...data.top10.map((e) => e.member)]);
+    if (data.viewerOutside) memberIds.add(userId);
+    // Board members are stored Reddit user IDs (t2_…); getUserById takes the
+    // T2 template-literal type, so non-t2 members (which the finalize path
+    // never writes) resolve to null and render as the neutral fallback.
+    const names = await resolveNames([...memberIds], (id) =>
+      id.startsWith('t2_') ? reddit.getUserById(id as `t2_${string}`) : Promise.resolve(undefined)
+    );
+    const shaped = shapeLeaderboard(data, userId, names);
+    console.log(
+      `[rangefinder:leaderboard] post=${postId} challenge=${challenge.id} day=${challengeDay} players=${shaped.total} viewerInTop10=${shaped.entries.some((e) => e.isViewer)}`
+    );
+    return c.json<LeaderboardResponse>({
+      type: 'leaderboard',
+      day: challengeDay,
+      total: shaped.total,
+      entries: shaped.entries,
+      viewer: shaped.viewer,
+    });
+  } catch (error) {
+    console.error(`Leaderboard read failed for post ${postId}:`, error);
+    return c.json<ErrorResponse>(
+      { status: 'error', message: 'standings are unavailable right now' },
       503
     );
   }

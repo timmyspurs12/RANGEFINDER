@@ -20,6 +20,7 @@ import {
   eraseUser,
   draftKey,
   doneKey,
+  leaderboardScoresKey,
   scoresKey,
   subsKey,
 } from './store.ts';
@@ -647,4 +648,113 @@ test('percentile works with negative scores (exclusive bound parsing)', async ()
   assert.equal(bad.percentile, 20);
   const worst = await getDailyStats(r, CH, 't2_m1');
   assert.equal(worst.percentile, 0);
+});
+
+// ---- Phase C: day-scoped leaderboard sorted set ----------------------------
+// The leaderboard key adds the EXACT UTC challenge day to the existing
+// challenge-id-scoped family: challenge ids recur every 34 rotation days and
+// outlive 35-day TTLs, so a board keyed by challenge id alone would mix
+// different days' scores. Written in the SAME atomic finalize transaction —
+// duplicates, retries and aborted transactions can never create entries.
+
+const DAY_A = '2026-11-30';
+const DAY_B = '2027-01-03'; // DAY_A + 34 days — the same challenge id recurs
+
+test('leaderboard ZSET: day-scoped entry written in the finalize transaction', async () => {
+  const r = new MockRedisWithZSets();
+  const outcome = await submitEstimate(r, CH, USER, makeRec(75, 1000), DAY_A);
+  assert.equal(outcome.status, 'stored');
+  const lb = r.zsets.get(leaderboardScoresKey(CH, DAY_A));
+  assert.ok(lb, 'day-scoped leaderboard key exists');
+  assert.equal(lb.get(USER), 75); // the exact server S, verbatim
+  assert.equal(r.expiries.get(leaderboardScoresKey(CH, DAY_A)), 35 * 24 * 3600);
+  // The approved stats ZSET is untouched and still written.
+  assert.equal(r.zsets.get(scoresKey(CH))!.get(USER), 75);
+  // The persisted record is stamped with the board day for exact erasure.
+  const stored = await getSubmission(r, CH, USER);
+  assert.equal(stored?.day, DAY_A);
+});
+
+test('leaderboard ZSET: no day resolved → no board write, submission still accepted', async () => {
+  const r = new MockRedisWithZSets();
+  const outcome = await submitEstimate(r, CH, USER, makeRec(75, 1000), null);
+  assert.equal(outcome.status, 'stored');
+  assert.equal(r.zsets.get(scoresKey(CH))!.get(USER), 75);
+  assert.equal([...r.zsets.keys()].filter((k) => k.includes(':scores:')).length, 0);
+  assert.equal((await getSubmission(r, CH, USER))?.day, undefined);
+});
+
+test('leaderboard ZSET: repeated finalization never creates a duplicate entry', async () => {
+  const r = new MockRedisWithZSets();
+  await submitEstimate(r, CH, USER, makeRec(75, 1000), DAY_A);
+  assert.equal(r.zAddCalls, 2); // stats ZSET + leaderboard ZSET, once each
+  const replay = await submitEstimate(r, CH, USER, makeRec(99, 9999), DAY_A);
+  assert.equal(replay.status, 'duplicate');
+  assert.equal(r.zAddCalls, 2); // one accepted submission → one ZADD per set
+  const lb = r.zsets.get(leaderboardScoresKey(CH, DAY_A))!;
+  assert.equal(lb.size, 1);
+  assert.equal(lb.get(USER), 75); // original score stands
+});
+
+test('leaderboard ZSET: aborted finalize applies no entry — atomic with acceptance', async () => {
+  const r = new MockRedisWithZSets();
+  const tx = await r.watch(doneKey(CH, USER));
+  await tx.get(doneKey(CH, USER));
+  const winner = await submitEstimate(r, CH, USER, makeRec(75, 1000), DAY_A);
+  assert.equal(winner.status, 'stored');
+  // The losing transaction queues a stale leaderboard zAdd — exec aborts.
+  await tx.multi();
+  await tx.zAdd?.(leaderboardScoresKey(CH, DAY_A), { member: USER, score: 1 });
+  await tx.set(doneKey(CH, USER), '9999');
+  await tx.exec();
+  assert.ok(r.log.includes('exec ABORT'), 'loser aborted');
+  assert.equal(r.zsets.get(leaderboardScoresKey(CH, DAY_A))!.size, 1);
+  assert.equal(r.zsets.get(leaderboardScoresKey(CH, DAY_A))!.get(USER), 75);
+});
+
+test('leaderboard ZSET: exact UTC-day isolation for the same challenge id', async () => {
+  const r = new MockRedisWithZSets();
+  await submitEstimate(r, CH, 't2_day_a', makeRec(80, 1000), DAY_A);
+  await submitEstimate(r, CH, 't2_day_b', makeRec(60, 1001), DAY_B);
+  const a = r.zsets.get(leaderboardScoresKey(CH, DAY_A))!;
+  const b = r.zsets.get(leaderboardScoresKey(CH, DAY_B))!;
+  assert.equal(a.size, 1);
+  assert.equal(b.size, 1);
+  assert.equal(a.get('t2_day_a'), 80);
+  assert.equal(b.get('t2_day_b'), 60);
+  assert.ok(!a.has('t2_day_b'));
+});
+
+test('leaderboard ZSET: repeated challenge ids across 34-day cycles never combine', async () => {
+  // 'everest-height-v1' recurs every 34 rotation days (2026-11-30 → 2027-01-03).
+  const r = new MockRedisWithZSets();
+  const first = 'everest-height-v1';
+  await submitEstimate(r, first, 't2_nov', makeRec(90, 1000), '2026-11-30');
+  await submitEstimate(r, first, 't2_jan', makeRec(40, 2000), DAY_B);
+  const nov = r.zsets.get(leaderboardScoresKey(first, '2026-11-30'))!;
+  const jan = r.zsets.get(leaderboardScoresKey(first, DAY_B))!;
+  assert.equal(nov.size, 1);
+  assert.equal(jan.size, 1);
+  assert.equal(nov.get('t2_nov'), 90);
+  assert.equal(jan.get('t2_jan'), 40);
+});
+
+test('eraseUser removes the day-scoped leaderboard entry (post day + record stamp)', async () => {
+  const r = new MockRedisWithZSets();
+  await submitEstimate(r, CH, USER, makeRec(75, 1000), DAY_A);
+  assert.equal(r.zsets.get(leaderboardScoresKey(CH, DAY_A))!.size, 1);
+  // Erase resolves the day from the post context AND the record's stamp —
+  // here they agree, so the single entry is removed.
+  await eraseUser(r, CH, USER, DAY_A);
+  assert.equal(r.zsets.get(leaderboardScoresKey(CH, DAY_A))!.has(USER), false);
+  assert.equal(r.zsets.get(scoresKey(CH))!.has(USER), false); // stats ZSET too
+});
+
+test('eraseUser still removes the entry when only the record stamp knows the day', async () => {
+  const r = new MockRedisWithZSets();
+  await submitEstimate(r, CH, USER, makeRec(75, 1000), DAY_B);
+  // A legacy replay context resolves a drifted day (DAY_A) — the record's
+  // own stamp pins the real board. zRem on the wrong day is a harmless no-op.
+  await eraseUser(r, CH, USER, DAY_A);
+  assert.equal(r.zsets.get(leaderboardScoresKey(CH, DAY_B))!.has(USER), false);
 });

@@ -13,6 +13,7 @@ import type {
 } from '../shared/api';
 import { formatUtcDayLabel } from '../shared/dayKey';
 import { ChallengeCard } from './components/ChallengeCard';
+import { Leaderboard } from './components/Leaderboard';
 import { ShareSheet } from './components/ShareSheet';
 import { ResultReveal } from './components/ResultReveal';
 
@@ -194,6 +195,7 @@ export const App = () => {
   // ~550 ms hold locks immediately. Prevents accidental submissions.
   const [daily, setDaily] = useState<StateResponse['daily']>(undefined);
   const [shareOpen, setShareOpen] = useState(false);
+  const [lbOpen, setLbOpen] = useState(false);
   const [armed, setArmed] = useState(false);
   const holdTimer = useRef<number | null>(null);
   const armTimer = useRef<number | null>(null);
@@ -283,6 +285,7 @@ export const App = () => {
           daily={daily}
           dateStamp={mode.stamp ?? undefined}
           onShare={() => setShareOpen(true)}
+          onLeaderboard={() => setLbOpen(true)}
         />
         <p className="rf-hint" style={{ textAlign: 'center' }}>
           New challenges daily. Discuss the answer in the comments — no spoilers for late players,
@@ -297,6 +300,7 @@ export const App = () => {
             onClose={() => setShareOpen(false)}
           />
         ) : null}
+        {lbOpen ? <Leaderboard onClose={() => setLbOpen(false)} /> : null}
         </div>
       </div>
     );

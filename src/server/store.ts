@@ -37,6 +37,23 @@ export function scoresKey(challengeId: string): string {
   return `challenge:${challengeId}:scores`;
 }
 
+/**
+ * Phase C — DAILY LEADERBOARD sorted set: member = userId, score = the exact
+ * server S, scoped to the EXACT UTC challenge day AND the challenge id.
+ *
+ * WHY A NEW KEY (the disclosed limitation): challenge ids recur every 34
+ * rotation days (scheduledChallengeIdFor) while CHALLENGE_TTL_SECONDS is 35
+ * days, so two occurrences of the same challenge coexist in Redis. The
+ * existing `challenge:{id}:scores` (keyed by challenge id ONLY) therefore
+ * mixes different UTC days' scores and is UNSAFE as a daily leaderboard
+ * source — it keeps its approved stats purpose (players/percentile)
+ * untouched. The leaderboard reads THIS key instead, where one occurrence's
+ * scores can never leak into another occurrence's board.
+ */
+export function leaderboardScoresKey(challengeId: string, day: string): string {
+  return `challenge:${challengeId}:scores:${day}`;
+}
+
 // ---------------------------------------------------------------------------
 // Structural client interface — satisfied by @devvit/web/server's redis client
 // and by the test mock. Write methods return unknown to stay compatible with
@@ -115,6 +132,13 @@ export type SubmissionRecordJson = {
   unit: string;
   explanation: string;
   at: number;
+  /**
+   * Phase C — the exact UTC challenge day the record was scored against
+   * (present on records finalized through the day-aware path). Erasure uses
+   * it to remove the caller's day-scoped leaderboard entry precisely, even
+   * if a legacy post's inferred day drifts to a later rotation occurrence.
+   */
+  day?: string;
 };
 
 export async function getDraft(
@@ -172,17 +196,30 @@ export type SubmitOutcome =
  * transaction write done + submission record + clear the draft. Returns
  * 'duplicate' with the stored record when this user already finalized, so a
  * retried or replayed request can never double-score.
+ *
+ * Phase C: `day` is the exact UTC challenge day the submission belongs to
+ * (server-derived from the post — never client-supplied). When present, the
+ * SAME transaction also writes the day-scoped leaderboard ZSET
+ * (`leaderboardScoresKey`) and the persisted record is stamped with `day` so
+ * erasure can target the caller's board entry precisely. The leaderboard
+ * write is atomic with acceptance — duplicates, retries and aborted
+ * transactions can never create leaderboard entries.
  */
 export async function submitEstimate(
   client: RfRedisClient,
   challengeId: string,
   userId: string,
   record: SubmissionRecordJson,
+  day?: string | null,
   attempts = 3
 ): Promise<SubmitOutcome> {
   const done = doneKey(challengeId, userId);
   const subs = subsKey(challengeId);
   const draft = draftKey(challengeId, userId);
+  const lb = day ? leaderboardScoresKey(challengeId, day) : null;
+  // The persisted record carries the board day (additive field) for exact
+  // erasure; the in-memory record passed by the caller is never mutated.
+  const storedRecord: SubmissionRecordJson = day ? { ...record, day } : record;
 
   for (let attempt = 0; attempt < attempts; attempt++) {
     const tx = await client.watch(done);
@@ -201,7 +238,7 @@ export async function submitEstimate(
     await tx.multi();
     await tx.set(done, String(record.at));
     await tx.expire(done, CHALLENGE_TTL_SECONDS);
-    await tx.hSet(subs, { [userId]: JSON.stringify(record) });
+    await tx.hSet(subs, { [userId]: JSON.stringify(storedRecord) });
     await tx.expire(subs, CHALLENGE_TTL_SECONDS);
     await tx.del(draft);
     // Daily community stats: written in the SAME atomic transaction as the
@@ -210,6 +247,19 @@ export async function submitEstimate(
     if (tx.zAdd) {
       await tx.zAdd(scoresKey(challengeId), { member: userId, score: record.S });
       await tx.expire(scoresKey(challengeId), CHALLENGE_TTL_SECONDS);
+      // Phase C — the day-scoped leaderboard entry, same guarantees. One ZADD
+      // per accepted submission; ZADD overwrites the member, so even a
+      // hypothetical replay can never create a second entry.
+      if (lb) {
+        await tx.zAdd(lb, { member: userId, score: record.S });
+        await tx.expire(lb, CHALLENGE_TTL_SECONDS);
+      } else {
+        // No resolvable day (legacy post outside the rotation) — the
+        // submission itself is unaffected; there is simply no board to join.
+        console.warn(
+          `[rangefinder:leaderboard] challenge day could not be resolved for ${challengeId} — ${userId} not placed on a leaderboard (submission accepted)`
+        );
+      }
     } else {
       // Never silently skip: if this fires in production the SDK dropped or
       // changed zAdd on TxClient — the submission itself is unaffected.
@@ -271,13 +321,28 @@ export async function submitEstimate(
 export async function eraseUser(
   client: RfRedisClient,
   challengeId: string,
-  userId: string
+  userId: string,
+  day?: string | null
 ): Promise<void> {
+  // Read the stored record BEFORE deleting it — its day stamp (written at
+  // finalize) identifies the caller's board entry precisely, even when a
+  // legacy post's inferred day drifts to a later rotation occurrence.
+  const record = await getSubmission(client, challengeId, userId);
   await client.del(draftKey(challengeId, userId));
   await client.del(doneKey(challengeId, userId));
   await client.hDel(subsKey(challengeId), [userId]);
   // Keep community stats honest after a self-service erase.
   await client.zRem?.(scoresKey(challengeId), [userId]);
+  // Phase C — remove the caller's day-scoped leaderboard entries. The board
+  // day is resolved from the post context AND from the stored record's own
+  // day stamp; both targets are bounded (≤2) and deduplicated. zRem on an
+  // absent key/member is a no-op, so erasure stays idempotent.
+  const boardDays = new Set<string>();
+  if (day) boardDays.add(day);
+  if (record?.day) boardDays.add(record.day);
+  for (const d of boardDays) {
+    await client.zRem?.(leaderboardScoresKey(challengeId, d), [userId]);
+  }
 }
 
 /**

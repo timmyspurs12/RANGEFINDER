@@ -32,7 +32,8 @@
     "onAppInstall": "/internal/triggers/on-app-install"
   },
   "permissions": {
-    "redis": true
+    "redis": true,
+    "reddit": true
   },
   "scripts": {
     "dev": "vite build --watch",

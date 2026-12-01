@@ -14,6 +14,8 @@ type ResultRevealProps = {
   dateStamp?: DateStamp | undefined;
   /** Opens the share sheet (Stage 3.7). */
   onShare?: () => void;
+  /** Opens the daily community leaderboard (Phase C). */
+  onLeaderboard?: () => void;
 };
 
 type Phase = 'pulse' | 'travel' | 'stamp' | 'story';
@@ -34,6 +36,7 @@ export const ResultReveal = ({
   daily,
   dateStamp,
   onShare,
+  onLeaderboard,
 }: ResultRevealProps) => {
   const span = challenge.domain.b - challenge.domain.a;
   const toPct = (v: number): number => ((v - challenge.domain.a) / span) * 100;
@@ -329,11 +332,18 @@ export const ResultReveal = ({
             {challenge.source.name}
           </a>
         </div>
-        {onShare ? (
-          <div style={{ display: 'flex', justifyContent: 'center', margin: '4px 0 6px' }}>
-            <button type="button" className="rf-btn rf-share-btn" onClick={onShare}>
-              SHARE READING
-            </button>
+        {onShare || onLeaderboard ? (
+          <div className="rf-rv-actions">
+            {onShare ? (
+              <button type="button" className="rf-btn rf-share-btn" onClick={onShare}>
+                SHARE READING
+              </button>
+            ) : null}
+            {onLeaderboard ? (
+              <button type="button" className="rf-btn-2" onClick={onLeaderboard}>
+                LEADERBOARD
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>

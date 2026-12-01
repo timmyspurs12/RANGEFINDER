@@ -549,6 +549,207 @@ body {
   outline-offset: 2px;
 }
 
+/* ============ COMMUNITY STANDINGS (Phase C modal) ============ */
+/* Alpine language only: graphite panel, brass rank medals, mineral-green
+   wins, warm-ivory names; negative scores carry the app's miss colour. */
+
+.rf-rv-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 4px 0 6px;
+}
+
+.rf-lb {
+  max-width: 420px;
+}
+
+.rf-lb-day {
+  margin: 0 0 10px;
+  font-family: var(--rf-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: var(--rf-text-3);
+}
+.rf-lb-day b {
+  color: var(--rf-brass-hi);
+  font-weight: 600;
+}
+
+.rf-lb-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 140px;
+  text-align: center;
+  color: var(--rf-text-2);
+  font-size: 14px;
+}
+.rf-lb-state p {
+  margin: 0;
+}
+.rf-lb-err {
+  color: var(--rf-bad);
+  font-size: 13px;
+}
+.rf-lb-sub {
+  color: var(--rf-text-3);
+  font-size: 13px;
+}
+.rf-lb-pulse {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--rf-brass);
+  animation: rf-lb-pulse 1.1s ease-in-out infinite;
+}
+@keyframes rf-lb-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rf-lb-pulse {
+    animation: none;
+    opacity: 0.8;
+  }
+}
+
+.rf-lb-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rf-lb-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  min-width: 0;
+}
+.rf-lb-row.is-viewer {
+  background: rgba(197, 155, 39, 0.1);
+  border-color: var(--rf-brass-line);
+}
+
+.rf-lb-rank {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  font-family: var(--rf-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rf-text-3);
+  border: 1px solid var(--rf-line);
+}
+/* Restrained podium: 1st brass-filled, 2nd brass outline, 3rd quiet outline. */
+.rf-lb-row.rf-lb-medal-1 .rf-lb-rank {
+  background: linear-gradient(180deg, #d9ae3f, var(--rf-brass) 55%, var(--rf-brass-lo));
+  border-color: rgba(0, 0, 0, 0.4);
+  color: #221a04;
+}
+.rf-lb-row.rf-lb-medal-2 .rf-lb-rank {
+  border-color: var(--rf-brass-line);
+  color: var(--rf-brass-hi);
+}
+.rf-lb-row.rf-lb-medal-3 .rf-lb-rank {
+  border-color: var(--rf-line-2);
+  color: var(--rf-text-2);
+}
+
+.rf-lb-name {
+  font-family: var(--rf-mono);
+  font-size: 13px;
+  color: var(--rf-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.rf-lb-row.is-viewer .rf-lb-name {
+  color: var(--rf-brass-hi);
+}
+.rf-lb-you {
+  flex: 0 0 auto;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--rf-brass-hi);
+  border: 1px solid var(--rf-brass-line);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.rf-lb-score {
+  font-family: var(--rf-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rf-text);
+  font-variant-numeric: tabular-nums;
+}
+.rf-lb-score.is-negative {
+  color: var(--rf-bad);
+}
+.rf-lb-row.is-viewer .rf-lb-score {
+  color: var(--rf-brass-hi);
+}
+.rf-lb-row.is-viewer .rf-lb-score.is-negative {
+  color: var(--rf-bad);
+}
+
+.rf-lb-gap {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 0;
+}
+.rf-lb-gap span {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--rf-faint);
+}
+
+.rf-lb-total {
+  margin: 12px 0 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--rf-text-2);
+}
+.rf-lb-total b {
+  color: var(--rf-text);
+}
+.rf-lb-note {
+  margin: 6px 0 0;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--rf-text-3);
+}
+
 /* ---- Field-manual demo rail (the ghost-hand loop) ---- */
 
 .gt {
