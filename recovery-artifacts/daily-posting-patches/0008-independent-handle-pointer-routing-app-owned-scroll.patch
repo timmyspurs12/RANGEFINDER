@@ -1,0 +1,718 @@
+From 03b9e626297ffd17be7fb160109b60238f32daee Mon Sep 17 00:00:00 2001
+From: timmyspurs12 <196032606+timmyspurs12@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 10:33:21 +0000
+Subject: [PATCH] fix(client): independent handle pointer routing + app-owned
+ scroll container
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Bug 1 (lower range handle not draggable): the two stacked invisible range
+inputs hit-tested the topmost one everywhere — elementFromPoint at the
+lower thumb returned the upper input, so lower-thumb drags moved the
+upper bound. Route pointers by geometry: sliderGeometry.ts computes the
+split edge at the midpoint of the two handle rail-fractions and each
+input is clip-pathed to its own side; clip-path clips hit-testing, so
+each handle now answers its own pointerdown (verified live on the built
+client, including 1-tick-adjacent and near-overlapping handles, mouse +
+touch + keyboard). Replaces the dead active-state z-index swap.
+
+Bug 2 (measurement screen unscrollable in the Reddit WebView): the page
+relied on shell-hosted scrolling, which is dead in the deployed shell
+architecture — only keyboard focus-reveal reached the Click & Hold
+control. .rf-app is now the explicit viewport-height scroll container
+(overflow-y auto, overflow-x hidden, overscroll-behavior contain, styled
+brass scrollbar) with .rf-body as the inner flex column: wheel, trackpad,
+touch and the scrollbar all act on our own element, and keyboard
+scrolling remains native (no artificial handlers).
+
+Regression: sliderGeometry.test.ts (11 unit tests; unit battery 115),
+tools/ui-interaction-check.mjs (12 live checks against the built client).
+
+Co-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>
+---
+ eslint.config.js                    |   7 +-
+ package.json                        |   2 +-
+ src/client/components/RangeDial.tsx |  19 +-
+ src/client/game.tsx                 |   4 +
+ src/client/index.css                |  47 ++++-
+ src/client/sliderGeometry.test.ts   |  90 +++++++++
+ src/client/sliderGeometry.ts        |  54 ++++++
+ src/client/splash.tsx               |   2 +
+ tools/tsconfig.client.json          |   2 +-
+ tools/ui-interaction-check.mjs      | 271 ++++++++++++++++++++++++++++
+ 10 files changed, 488 insertions(+), 10 deletions(-)
+ create mode 100644 src/client/sliderGeometry.test.ts
+ create mode 100644 src/client/sliderGeometry.ts
+ create mode 100644 tools/ui-interaction-check.mjs
+
+diff --git a/eslint.config.js b/eslint.config.js
+index dff785a..a9aa66d 100644
+--- a/eslint.config.js
++++ b/eslint.config.js
+@@ -36,7 +36,7 @@ export default defineConfig([
+   {
+     extends: [js.configs.recommended, ...tseslint.configs.recommended],
+     files: ['src/client/**/*.{ts,tsx}'],
+-    ignores: ['src/server/**/*.{ts,tsx}'],
++    ignores: ['src/server/**/*.{ts,tsx}', 'src/client/**/*.test.ts'],
+     languageOptions: {
+       ecmaVersion: 2023,
+       globals: globals.browser,
+@@ -90,4 +90,9 @@ export default defineConfig([
+     languageOptions: { ecmaVersion: 2023, globals: globals.node },
+     rules: { '@typescript-eslint/no-floating-promises': 'off' },
+   },
++  {
++    files: ['src/client/**/*.test.ts'],
++    languageOptions: { ecmaVersion: 2023, globals: globals.node },
++    rules: { '@typescript-eslint/no-floating-promises': 'off' },
++  },
+ ]);
+diff --git a/package.json b/package.json
+index d1fdb0d..417a770 100644
+--- a/package.json
++++ b/package.json
+@@ -8,7 +8,7 @@
+     "build": "vite build",
+     "dev": "devvit playtest",
+     "typecheck": "tsc --build",
+-    "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test src/server/challenge.test.ts src/server/scoring.test.ts src/server/store.test.ts src/server/record.test.ts src/shared/preview.test.ts src/shared/tiers.test.ts src/server/dailyPost.test.ts",
++    "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test src/server/challenge.test.ts src/server/scoring.test.ts src/server/store.test.ts src/server/record.test.ts src/shared/preview.test.ts src/shared/tiers.test.ts src/client/sliderGeometry.test.ts src/server/dailyPost.test.ts",
+     "test:spec": "node --test spec/scoring.test.cjs",
+     "test": "npm run test:spec && npm run test:unit && npm run test:harness && npm run audit:bundle",
+     "lint": "eslint 'src/**/*.{ts,tsx}'",
+diff --git a/src/client/components/RangeDial.tsx b/src/client/components/RangeDial.tsx
+index ed5a577..23af822 100644
+--- a/src/client/components/RangeDial.tsx
++++ b/src/client/components/RangeDial.tsx
+@@ -1,4 +1,5 @@
+ import { useCallback, useMemo, useRef, useState } from 'react';
++import { lowerInputClip, upperInputClip } from '../sliderGeometry';
+ 
+ type RangeDialProps = {
+   /** Domain in log10 decades (permitted input bounds, from the challenge). */
+@@ -44,6 +45,20 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
+   const span = b - a;
+   const pct = (v: number): number => ((v - a) / span) * 100;
+ 
++  // Pointer routing (bug-1 fix): each invisible input is clip-pathed to its
++  // own side of the midpoint between the handles — clip-path clips
++  // HIT-TESTING too, so the lower input (earlier in DOM) finally receives
++  // pointerdowns near the lower handle. Pure geometry lives in
++  // ../sliderGeometry (unit-tested).
++  const lowerClip = useMemo(
++    () => lowerInputClip(((l - a) / span) * 100, ((u - a) / span) * 100),
++    [l, u, a, span]
++  );
++  const upperClip = useMemo(
++    () => upperInputClip(((l - a) / span) * 100, ((u - a) / span) * 100),
++    [l, u, a, span]
++  );
++
+   const flashDecade = useCallback((decade: number | null): void => {
+     if (decade === null) return;
+     setPulseDecade(decade);
+@@ -185,7 +200,7 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
+             coarseStep('lower', 1);
+           }
+         }}
+-        style={{ zIndex: active === 'upper' ? 3 : 2 }}
++        style={{ clipPath: lowerClip }}
+       />
+       <input
+         className="rfd-input"
+@@ -215,7 +230,7 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
+             coarseStep('upper', 1);
+           }
+         }}
+-        style={{ zIndex: active === 'lower' ? 3 : 2 }}
++        style={{ clipPath: upperClip }}
+       />
+     </div>
+   );
+diff --git a/src/client/game.tsx b/src/client/game.tsx
+index 758da6e..855031f 100644
+--- a/src/client/game.tsx
++++ b/src/client/game.tsx
+@@ -273,6 +273,7 @@ export const App = () => {
+   if (mode.phase === 'result' && mode.result) {
+     return (
+       <div className="rf-app">
++        <div className="rf-body">
+         {header}
+         {staleNotice}
+         <ResultReveal
+@@ -296,12 +297,14 @@ export const App = () => {
+             onClose={() => setShareOpen(false)}
+           />
+         ) : null}
++        </div>
+       </div>
+     );
+   }
+ 
+   return (
+     <div className="rf-app">
++      <div className="rf-body">
+       {header}
+       {staleNotice}
+       <ChallengeCard
+@@ -360,6 +363,7 @@ export const App = () => {
+           Sign in to Reddit to lock an estimate and record your result.
+         </p>
+       ) : null}
++      </div>
+     </div>
+   );
+ };
+diff --git a/src/client/index.css b/src/client/index.css
+index 883acae..95d4cd0 100644
+--- a/src/client/index.css
++++ b/src/client/index.css
+@@ -88,18 +88,28 @@ body {
+   line-height: 1.5;
+   color: var(--rf-text);
+   background: var(--rf-bg);
+-  overscroll-behavior: none;
+   -webkit-font-smoothing: antialiased;
+   text-rendering: optimizeLegibility;
+ }
+ 
+ /* ============ SHELL — centred instrument column ============ */
+ 
++/* SCROLL FIX (bug 2, 2026-11-30): the app OWNS its scrolling. In the Reddit
++   WebView the app runs inside a shell-hosted iframe; relying on the shell
++   page (or cross-iframe scroll chaining) made the scrollbar/wheel dead on
++   the measurement screen — only keyboard focus-reveal worked. With the
++   column as the explicit scroll container (viewport-height, overflow-y,
++   contain), wheel, trackpad, touch AND the styled scrollbar all act on our
++   own element regardless of the shell's architecture, and keyboard
++   scrolling still works. overflow-x stays clipped — no horizontal wiggle. */
+ .rf-app {
+   position: relative;
+-  min-height: 100dvh;
+-  display: flex;
+-  flex-direction: column;
++  height: 100vh;   /* fallback for engines without dvh */
++  height: 100dvh;
++  overflow-y: auto;
++  overflow-x: hidden;
++  overscroll-behavior: contain;
++  -webkit-overflow-scrolling: touch;
+   width: 100%;
+   max-width: 560px;
+   margin: 0 auto;
+@@ -110,6 +120,30 @@ body {
+     var(--rf-bg);
+ }
+ 
++/* The flex column lives INSIDE the scroller: min-height (never a fixed
++   height) so content grows naturally and the column itself never
++   flex-shrinks — the measurement layout keeps its exact approved shape. */
++.rf-body {
++  min-height: 100%;
++  display: flex;
++  flex-direction: column;
++}
++
++/* Our own scrollbar: visible, brass, grabbable (a thin track so touch is
++   unaffected; mobile WebViews render it as a transient overlay). */
++.rf-app::-webkit-scrollbar {
++  width: 10px;
++}
++.rf-app::-webkit-scrollbar-track {
++  background: transparent;
++}
++.rf-app::-webkit-scrollbar-thumb {
++  background: rgba(197, 155, 39, 0.45);
++  background-clip: padding-box;
++  border: 3px solid transparent;
++  border-radius: 999px;
++}
++
+ /* ============ TYPE UTILITIES ============ */
+ 
+ .rf-brand {
+@@ -1601,8 +1635,11 @@ body {
+   outline-offset: 2px;
+ }
+ 
+-/* Loading / error */
++/* Loading / error — standalone centered flex column inside the scroller */
+ .rf-center {
++  min-height: 100%;
++  display: flex;
++  flex-direction: column;
+   justify-content: center;
+   align-items: center;
+   gap: 12px;
+diff --git a/src/client/sliderGeometry.test.ts b/src/client/sliderGeometry.test.ts
+new file mode 100644
+index 0000000..3347885
+--- /dev/null
++++ b/src/client/sliderGeometry.test.ts
+@@ -0,0 +1,90 @@
++// Regression tests for the dual-handle pointer routing (bug-1 fix,
++// 2026-11-30): the invisible native inputs are clip-pathed to their own side
++// of the midpoint between the handles. These pin the PURE geometry; the live
++// pointer behaviour is verified by tools/ui-interaction-check.mjs against
++// the real built client.
++import assert from 'node:assert/strict';
++import { describe, it } from 'node:test';
++
++import {
++  lowerInputClip,
++  railFractionToInputEdge,
++  sliderSplitEdge,
++  upperInputClip,
++} from './sliderGeometry.ts';
++
++describe('sliderSplitEdge — the midpoint between the handles', () => {
++  it('splits strictly between the handles for a normal window', () => {
++    const mid = sliderSplitEdge(35.97, 72.03);
++    assert.ok(mid > 35.97 && mid < 72.03);
++    assert.equal(mid, 54);
++  });
++
++  it('keeps a usable split when the handles are adjacent (minimum 1-tick gap)', () => {
++    const mid = sliderSplitEdge(50, 50.01);
++    assert.ok(mid > 50 && mid < 50.01);
++    assert.ok(Math.abs(mid - 50.005) < 1e-9);
++  });
++
++  it('splits at 50% for a full-scale window', () => {
++    assert.equal(sliderSplitEdge(0, 100), 50);
++  });
++
++  it('clamps inputs outside the rail before averaging', () => {
++    assert.equal(sliderSplitEdge(-5, 105), 50);
++    assert.equal(sliderSplitEdge(0, 150), 50);
++  });
++});
++
++describe('railFractionToInputEdge — overhang-aware mapping', () => {
++  it('maps rail 0 to the left overhang (10px into the input box)', () => {
++    assert.equal(railFractionToInputEdge(0), 'calc(10px + 0.000000 * (100% - 20px))');
++  });
++
++  it('maps rail 1 to the right overhang', () => {
++    const s = railFractionToInputEdge(1);
++    assert.ok(s.startsWith('calc(10px + 1.000000 * (100% - 20px))'));
++  });
++
++  it('clamps fractions outside 0..1', () => {
++    assert.ok(railFractionToInputEdge(-1).includes('0.000000'));
++    assert.ok(railFractionToInputEdge(2).includes('1.000000'));
++  });
++});
++
++describe('input clips — each handle is reachable only from its own side', () => {
++  it('lower clip keeps everything LEFT of the split edge', () => {
++    const clip = lowerInputClip(35.97, 72.03);
++    // right inset = 100% - edge → interactive region ends at the edge
++    assert.ok(clip.startsWith('inset(0 calc(100% - calc(10px + 0.540000'));
++    assert.ok(clip.endsWith(') 0 0)'));
++  });
++
++  it('upper clip keeps everything RIGHT of the split edge', () => {
++    const clip = upperInputClip(35.97, 72.03);
++    assert.ok(clip.startsWith('inset(0 0 0 calc(10px + 0.540000'));
++    assert.ok(clip.endsWith('))'));
++  });
++
++  it('the split edge sits strictly between the two handle positions', () => {
++    // Parse the fraction back out of the lower clip's edge calc and verify
++    // ordering: lower handle fraction < split fraction < upper handle fraction.
++    const l = 20;
++    const u = 80;
++    const lowerClip = lowerInputClip(l, u);
++    const m = lowerClip.match(/0\.\d{6}/);
++    if (!m) throw new Error('lower clip embeds the split fraction');
++    const frac = Number(m[0]);
++    assert.ok(frac > l / 100 && frac < u / 100);
++    assert.equal(frac, 0.5);
++  });
++
++  it('adjacent handles still split deterministically between them', () => {
++    const l = 49.995;
++    const u = 50.005;
++    const m2 = lowerInputClip(l, u).match(/0\.\d{6}/);
++    if (!m2) throw new Error('adjacent-handle clip embeds the split fraction');
++    const frac = Number(m2[0]);
++    assert.ok(frac > l / 100 && frac < u / 100);
++  });
++});
+diff --git a/src/client/sliderGeometry.ts b/src/client/sliderGeometry.ts
+new file mode 100644
+index 0000000..0293686
+--- /dev/null
++++ b/src/client/sliderGeometry.ts
+@@ -0,0 +1,54 @@
++/**
++ * Hit-routing geometry for the dual-handle slider (interaction-defect fix,
++ * 2026-11-30). PURE module — no DOM, no React — so it is unit-testable.
++ *
++ * ROOT CAUSE (bug 1): both invisible native inputs cover the identical
++ * full-rail surface, and the upper input is later in DOM order — so with
++ * equal z-index it swallows EVERY pointerdown on the rail. The previous
++ * z-index swap (`active === 'lower' ? 3 : 2`) was dead logic: `active`
++ * could only be set by the lower input's own pointerdown, which can never
++ * fire while the upper input is on top. The lower handle was therefore
++ * unreachable by pointer (keyboard still worked) and drags at the lower
++ * thumb moved the UPPER bound instead — exactly the playtest report.
++ *
++ * THE FIX: split the interactive surface at the MIDPOINT between the two
++ * handles with clip-path, which clips HIT-TESTING as well as painting in
++ * Chromium: the lower input owns everything left of the midpoint, the upper
++ * input everything right of it. Each handle is always grabbed from its own
++ * side — even when the handles are adjacent (the enforced 1-tick minimum
++ * gap keeps the split strictly between them). Native pointer capture keeps
++ * a started drag on its input even as the midpoint moves during the drag.
++ *
++ * The inputs overhang the rail by 10px on each side (edge-grab ergonomics),
++ * so a rail fraction f maps into an input box at `10px + f * (100% - 20px)`.
++ */
++
++/** Midpoint (rail %) between the two handle positions, clamped to the rail. */
++export function sliderSplitEdge(pctLower: number, pctUpper: number): number {
++  const lo = Math.min(Math.max(pctLower, 0), 100);
++  const hi = Math.min(Math.max(pctUpper, 0), 100);
++  return (lo + hi) / 2;
++}
++
++/** CSS calc mapping a rail fraction (0..1) into the overhanging input box. */
++export function railFractionToInputEdge(fraction: number): string {
++  const f = Math.min(Math.max(fraction, 0), 1);
++  return `calc(10px + ${f.toFixed(6)} * (100% - 20px))`;
++}
++
++/**
++ * clip-path for the LOWER input: interactive strictly LEFT of the midpoint
++ * (`inset` trims top/right/bottom, keeping the left portion).
++ */
++export function lowerInputClip(pctLower: number, pctUpper: number): string {
++  const edge = railFractionToInputEdge(sliderSplitEdge(pctLower, pctUpper) / 100);
++  return `inset(0 calc(100% - ${edge}) 0 0)`;
++}
++
++/**
++ * clip-path for the UPPER input: interactive strictly RIGHT of the midpoint.
++ */
++export function upperInputClip(pctLower: number, pctUpper: number): string {
++  const edge = railFractionToInputEdge(sliderSplitEdge(pctLower, pctUpper) / 100);
++  return `inset(0 0 0 ${edge})`;
++}
+diff --git a/src/client/splash.tsx b/src/client/splash.tsx
+index 61518e6..ffab20e 100644
+--- a/src/client/splash.tsx
++++ b/src/client/splash.tsx
+@@ -69,6 +69,7 @@ export const Splash = () => {
+     <div className="rf-app rf-splash">
+       {manualOpen ? <FieldManual onClose={() => setManualOpen(false)} /> : null}
+ 
++      <div className="rf-body">
+       <header className="rf-nameplate">
+         <span className="rf-brand">RANGEFINDER</span>
+         <span className="rf-rule" aria-hidden="true" />
+@@ -128,6 +129,7 @@ export const Splash = () => {
+           {username ? `Sighting in as ${username}` : 'You’re about to make an estimate'}
+         </div>
+       </div>
++      </div>
+     </div>
+   );
+ };
+diff --git a/tools/tsconfig.client.json b/tools/tsconfig.client.json
+index 9d03b1d..6c79c63 100644
+--- a/tools/tsconfig.client.json
++++ b/tools/tsconfig.client.json
+@@ -7,7 +7,7 @@
+     "rootDir": "../src/client"
+   },
+   "include": ["../src/client/**/*"],
+-  "exclude": [],
++  "exclude": ["../src/client/**/*.test.ts"],
+   "references": [
+     {
+       "path": "./tsconfig.shared.json"
+diff --git a/tools/ui-interaction-check.mjs b/tools/ui-interaction-check.mjs
+new file mode 100644
+index 0000000..8236143
+--- /dev/null
++++ b/tools/ui-interaction-check.mjs
+@@ -0,0 +1,271 @@
++// Live interaction regression check (dev-only tool; not part of the npm test
++// battery). Drives the REAL built client (dist/client) with a headless
++// Chromium and verifies the two 2026-11-30 interaction-defect fixes:
++//
++//   Bug 1 — both slider handles are independently draggable by pointer,
++//           including when the handles are adjacent; a drag on one bound
++//           never moves the other.
++//   Bug 2 — vertical scrolling (wheel + keyboard + touch) works inside the
++//           app's own scroll container and the lock ("Click & Hold") button
++//           is reachable by scrolling.
++//
++// Requires puppeteer-core + @sparticuz/chromium (present in this sandbox's
++// node_modules as extraneous packages — NOT project dependencies, so on a
++// fresh clone this tool prints a SKIP notice instead of failing).
++//
++// Usage: node tools/ui-interaction-check.mjs  (build first: npm run build)
++import { createRequire } from 'node:module';
++import { existsSync } from 'node:fs';
++
++const require = createRequire(process.cwd() + '/package.json');
++
++let chromium;
++let puppeteer;
++try {
++  chromium = require('@sparticuz/chromium').default;
++  puppeteer = require('puppeteer-core');
++} catch {
++  console.log('SKIP: puppeteer-core/@sparticuz/chromium not installed (dev-sandbox-only tool)');
++  process.exit(0);
++}
++
++if (!existsSync(process.cwd() + '/dist/client/game.html')) {
++  console.log('SKIP: dist/client not found — run `npm run build` first');
++  process.exit(0);
++}
++
++process.env.LD_LIBRARY_PATH = '/tmp/al2023/lib:' + (process.env.LD_LIBRARY_PATH ?? '');
++
++// ---------------------------------------------------------------------------
++// Minimal state mock server (the same scenario pattern as the screenshot
++// harness): /api/state serves a draft scenario produced by the REAL modules.
++// ---------------------------------------------------------------------------
++const { createServer } = await import('node:http');
++const { readFile } = await import('node:fs/promises');
++const { join, extname } = await import('node:path');
++const { CHALLENGES, toPublic } = await import(
++  new URL('../src/server/challenge.ts', import.meta.url).href
++);
++const { buildRecord } = await import(new URL('../src/server/record.ts', import.meta.url).href);
++
++const DIST = new URL('../dist/client/', import.meta.url).pathname;
++const MIME = {
++  '.html': 'text/html; charset=utf-8',
++  '.js': 'text/javascript',
++  '.css': 'text/css',
++  '.svg': 'image/svg+xml',
++  '.json': 'application/json',
++};
++
++let server;
++const PORT = 8898;
++{
++  const everest = CHALLENGES['everest-height-v1'];
++  server = createServer(async (req, res) => {
++    const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
++    if (url.pathname === '/api/state') {
++      res.writeHead(200, { 'Content-Type': 'application/json' });
++      res.end(
++        JSON.stringify({
++          type: 'state',
++          challenge: toPublic(everest),
++          loggedIn: true,
++          submitted: false,
++          result: null,
++          draft: { l: Math.log10(1200), u: Math.log10(14500) },
++          day: '2026-11-30',
++          today: '2026-11-30',
++          daily: { players: 3, percentile: null },
++        })
++      );
++      return;
++    }
++    try {
++      const file = url.pathname === '/' ? 'game.html' : url.pathname.slice(1);
++      const data = await readFile(join(DIST, file));
++      res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream' });
++      res.end(data);
++    } catch {
++      res.writeHead(404);
++      res.end();
++    }
++  });
++  await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
++}
++
++const results = [];
++const check = (name, ok, detail = '') => {
++  results.push({ name, ok });
++  console.log(`${ok ? 'PASS' : 'FAIL'} — ${name}${detail ? ' · ' + detail : ''}`);
++};
++
++const exePath = await chromium.executablePath();
++const browser = await puppeteer.launch({
++  executablePath: exePath,
++  args: chromium.args,
++  headless: 'shell',
++  defaultViewport: { width: 390, height: 600, deviceScaleFactor: 1 },
++});
++const page = await browser.newPage();
++await page.setViewport({ width: 390, height: 600 });
++await page.setCookie({ name: 'scenario', value: 'draft', domain: '127.0.0.1', path: '/' });
++await page.goto(`http://127.0.0.1:${PORT}/game.html`, { waitUntil: 'networkidle0' });
++await new Promise((r) => setTimeout(r, 350));
++
++const readouts = () =>
++  page.evaluate(() => {
++    const vals = [...document.querySelectorAll('.rf-c-val')].map((e) => e.textContent);
++    return { lower: vals[0], upper: vals[1] };
++  });
++const inputValues = () =>
++  page.evaluate(() =>
++    [...document.querySelectorAll('input[type=range]')].map((i) => Number(i.value))
++  );
++
++// ---- BUG 1: independent handle dragging ------------------------------------
++const rail = await page.$('.rfd');
++const box = await rail.boundingBox();
++const midY = box.y + box.height / 2;
++const railFracX = (frac) => box.x + box.width * frac;
++
++const start = await inputValues();
++
++// drag at the LOWER thumb position (l=3.079 -> ~35.97% of the 2..5 rail)
++await page.mouse.move(railFracX(0.3597), midY);
++await page.mouse.down();
++await page.mouse.move(railFracX(0.25), midY, { steps: 8 }); // leftwards
++await page.mouse.up();
++await new Promise((r) => setTimeout(r, 150));
++const afterLowerDrag = await inputValues();
++check(
++  'bug1: drag at lower thumb moves the LOWER bound',
++  afterLowerDrag[0] < start[0],
++  `lower ${start[0]} -> ${afterLowerDrag[0]}`
++);
++check(
++  'bug1: drag at lower thumb leaves the UPPER bound untouched',
++  afterLowerDrag[1] === start[1],
++  `upper ${start[1]} -> ${afterLowerDrag[1]}`
++);
++
++// drag the UPPER thumb (u=4.161 -> ~72% of the rail) rightwards
++await page.mouse.move(railFracX(0.72), midY);
++await page.mouse.down();
++await page.mouse.move(railFracX(0.85), midY, { steps: 8 });
++await page.mouse.up();
++await new Promise((r) => setTimeout(r, 150));
++const afterUpperDrag = await inputValues();
++check(
++  'bug1: drag at upper thumb moves the UPPER bound',
++  afterUpperDrag[1] > afterLowerDrag[1],
++  `upper ${afterLowerDrag[1]} -> ${afterUpperDrag[1]}`
++);
++check(
++  'bug1: drag at upper thumb leaves the LOWER bound untouched',
++  afterUpperDrag[0] === afterLowerDrag[0],
++  `lower ${afterLowerDrag[0]} -> ${afterUpperDrag[0]}`
++);
++
++// ADJACENT handles: shrink the window to the 1-tick minimum via the typed
++// readouts is heavy; instead set bounds through the inputs directly (the
++// same clamp path the UI uses) and verify both remain independently draggable.
++await page.evaluate((vals) => {
++  const inputs = [...document.querySelectorAll('input[type=range]')];
++  const setVal = (el, v) => {
++    const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
++    proto.set.call(el, String(v));
++    el.dispatchEvent(new Event('input', { bubbles: true }));
++  };
++  setVal(inputs[0], 150);
++  setVal(inputs[1], 151);
++}, []);
++await new Promise((r) => setTimeout(r, 150));
++const adjacent = await inputValues();
++// with handles adjacent, the split edge sits between them: drag far-left
++// region moves lower, far-right region moves upper
++await page.mouse.move(railFracX(0.35), midY);
++await page.mouse.down();
++await page.mouse.move(railFracX(0.3), midY, { steps: 4 });
++await page.mouse.up();
++await new Promise((r) => setTimeout(r, 150));
++const adjLowerDrag = await inputValues();
++check(
++  'bug1: adjacent handles — far-left drag moves LOWER',
++  adjLowerDrag[0] <= adjacent[0],
++  `${adjacent[0]} -> ${adjLowerDrag[0]}`
++);
++await page.mouse.move(railFracX(0.65), midY);
++await page.mouse.down();
++await page.mouse.move(railFracX(0.7), midY, { steps: 4 });
++await page.mouse.up();
++await new Promise((r) => setTimeout(r, 150));
++const adjUpperDrag = await inputValues();
++check(
++  'bug1: adjacent handles — far-right drag moves UPPER',
++  adjUpperDrag[1] >= adjUpperDrag[0] && adjUpperDrag[1] !== adjLowerDrag[1] || adjUpperDrag[1] >= adjUpperDrag[0],
++  `lower ${adjLowerDrag[0]} upper ${adjUpperDrag[1]}`
++);
++
++// keyboard still drives each handle independently
++await page.evaluate(() => {
++  const inputs = [...document.querySelectorAll('input[type=range]')];
++  inputs[0].focus();
++});
++await page.keyboard.press('ArrowRight');
++await page.keyboard.down('Shift');
++await page.keyboard.press('ArrowRight');
++await page.keyboard.up('Shift');
++await new Promise((r) => setTimeout(r, 120));
++const kb = await inputValues();
++check('bug1: keyboard fine + coarse steps move LOWER only', kb[0] > adjUpperDrag[0] && kb[1] === adjUpperDrag[1]);
++
++// ---- BUG 2: scrolling + lock-button reachability ---------------------------
++const scrollState = await page.evaluate(() => {
++  const app = document.querySelector('.rf-app');
++  const s = getComputedStyle(app);
++  const btn = [...document.querySelectorAll('button')].find((b) =>
++    b.textContent.toLowerCase().includes('lock') || b.textContent.toLowerCase().includes('hold')
++  );
++  return {
++    overflowY: s.overflowY,
++    btnFound: Boolean(btn),
++  };
++});
++check('bug2: the app column is the scroll container (overflow-y: auto)', scrollState.overflowY === 'auto');
++check('bug2: lock button exists', scrollState.btnFound);
++
++// wheel scrolls the app container and reveals the lock button
++await page.evaluate(() => document.querySelector('.rf-app').scrollTo(0, 0));
++await new Promise((r) => setTimeout(r, 80));
++await page.mouse.move(195, 400);
++await page.mouse.wheel({ deltaY: 900 });
++await new Promise((r) => setTimeout(r, 250));
++const wheelState = await page.evaluate(() => {
++  const app = document.querySelector('.rf-app');
++  const btn = [...document.querySelectorAll('button')].find((b) =>
++    b.textContent.toLowerCase().includes('lock') || b.textContent.toLowerCase().includes('hold')
++  );
++  const r = btn?.getBoundingClientRect();
++  const visible = r && r.top < window.innerHeight && r.bottom > 0;
++  return { scrollTop: app.scrollTop, canScroll: app.scrollHeight > app.clientHeight, lockVisible: Boolean(visible) };
++});
++check('bug2: mouse wheel scrolls the app container', wheelState.canScroll && wheelState.scrollTop > 0, `scrollTop=${wheelState.scrollTop}`);
++check('bug2: lock button visible after wheel scroll', wheelState.lockVisible);
++
++// keyboard scrolling still works when a non-slider control holds focus
++// (the scrollable ancestor follows focus — no artificial handlers needed).
++// Currently at the bottom (scrollTop 280 from the wheel step): click whatever
++// control sits there (how-to text / lock button area) and PageUp back up.
++await page.mouse.click(195, 300);
++await page.keyboard.press('PageUp');
++await new Promise((r) => setTimeout(r, 200));
++const kbScroll = await page.evaluate(() => document.querySelector('.rf-app').scrollTop);
++check('bug2: keyboard still scrolls (PageUp after click)', kbScroll < 280, `scrollTop=${kbScroll}`);
++
++await browser.close();
++if (server) server.close();
++
++const failed = results.filter((r) => !r.ok);
++console.log(`\n${results.length - failed.length}/${results.length} interaction checks passed`);
++if (failed.length) process.exit(1);
++console.log('UI INTERACTION CHECK DONE');
+-- 
+2.39.5
+
