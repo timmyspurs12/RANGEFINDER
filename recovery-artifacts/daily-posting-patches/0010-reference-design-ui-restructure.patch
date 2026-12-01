@@ -1,0 +1,3168 @@
+From 894a534cebb2f9b760f41e3530248142823cc375 Mon Sep 17 00:00:00 2001
+From: timmyspurs12 <196032606+timmyspurs12@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 14:20:24 +0000
+Subject: [PATCH] =?UTF-8?q?feat(client):=20Phase=20D=20=E2=80=94=20referen?=
+ =?UTF-8?q?ce-design=20UI/UX=20restructure=20(warm=20espresso)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Restructures the four core experiences to the attached reference designs
+(Stage2-Play, Main, Stage3-States) without touching any mechanics.
+
+Shared foundation:
+- components/icons.tsx: local Lucide-style SVG icon set (crosshair,
+  shield-check, star, trophy, crown, user-circle, close, retry) — no icon
+  library exists in package.json (audited), so a small consistent local set
+  avoids a new dependency; 24px geometry, uniform stroke, currentColor.
+- components/IdentityHeader.tsx: compact avatar + 'Hello, u/name' + status
+  chip header from the references; unresolved identity renders a generic
+  user glyph (never a fabricated name).
+- components/BottomNav.tsx: the three-icon stage bar (crosshair/shield/
+  star, active dot) — honest stage state, ≥44px targets, safe-area padded.
+- Design tokens retuned to the warm espresso scale (#171411/#241D17/
+  #33271F, warm ivory text, orange/amber primary, champagne gold, teal +
+  blue secondary ranks, warm miss red); all stale cool-graphite literals
+  swept; legacy aliases preserved so every untouched rule still resolves.
+
+A. Daily challenge: identity header + NOT SUBMITTED chip, DAILY CHALLENGE
+   heading with UTC-date rule, question card, and the measurement panel as
+   a bounded card containing the preserved vernier dial, ruler, LOWER/UPPER
+   readouts (tap-to-type, ±5% nudges, shift window — all intact), teal
+   INTERVAL WIDTH chip (decades — the approved metric), preview row and
+   HOLD TO LOCK IN with 'Answer stays hidden until reveal'.
+B. Result: CAUGHT/MISSED chip in the header, RESULT heading, prominent
+   server score (orange/negative red), interval comparison card with truth
+   pin, LOWER/ANSWER/UPPER columns, verdict line, real Share Reading +
+   Leaderboard actions. Replaces the multi-second choreography with a
+   one-shot reduced-motion-safe entrance.
+C/D. Leaderboard: full-height panel on mobile / centred card ≥768px with
+   [N] players chip, MY POSITION scroll-to-me action, compact podium
+   (crown 1st, teal 2nd, blue 3rd, initials avatars), internally scrollable
+   rows with '=N' tie display and 1st/2nd/3rd rank colours, and the
+   outside-top-10 state with dotted separation + pinned YOU row; skeleton,
+   empty ('No readings yet') and error ('Can't reach the leaderboard')
+   states per Stage3-States. Server data only — no fabricated users/ranks.
+- ADDITIVE server contract: /api/state gains optional viewerName (the
+  viewer's own public username via documented reddit.getCurrentUsername();
+  null on failure; never a user ID) to power the identity header honestly.
+- .rf-app scroller, slider geometry, scoring, submission, erasure and
+  leaderboard reads untouched.
+
+Visual QA: zero horizontal overflow at 360/390/430/768/1024/1280/1440
+across challenge, result (caught+miss), leaderboard in/out states; tie
+display, pinned row, touch list-scrolling and MY POSITION verified live.
+Battery: unit 142/142, spec 18/18, harness 8/8, lint+typecheck clean,
+audit:bundle OK, interaction checks 24/24.
+
+Co-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>
+---
+ src/client/components/BottomNav.tsx      |   76 ++
+ src/client/components/ChallengeCard.tsx  |  147 ++-
+ src/client/components/IdentityHeader.tsx |   34 +
+ src/client/components/Leaderboard.tsx    |  250 +++-
+ src/client/components/ResultReveal.tsx   |  351 ++----
+ src/client/components/icons.tsx          |  103 ++
+ src/client/game.tsx                      |   83 +-
+ src/client/index.css                     | 1347 +++++++++++++---------
+ src/server/routes/api.ts                 |   18 +
+ src/shared/api.ts                        |    7 +
+ tools/ui-interaction-check.mjs           |    6 +-
+ 11 files changed, 1496 insertions(+), 926 deletions(-)
+ create mode 100644 src/client/components/BottomNav.tsx
+ create mode 100644 src/client/components/IdentityHeader.tsx
+ create mode 100644 src/client/components/icons.tsx
+
+diff --git a/src/client/components/BottomNav.tsx b/src/client/components/BottomNav.tsx
+new file mode 100644
+index 0000000..e53ce26
+--- /dev/null
++++ b/src/client/components/BottomNav.tsx
+@@ -0,0 +1,76 @@
++import { CrosshairIcon, ShieldCheckIcon, StarIcon } from './icons';
++
++type BottomNavProps = {
++  /** Which stage is the player currently viewing ('challenge' | 'result' | 'leaderboard'). */
++  active: 'challenge' | 'result' | 'leaderboard';
++  /** A finalized result exists — enables the result stage button. */
++  hasResult: boolean;
++  /** Open (or close) the leaderboard overlay. */
++  onLeaderboard: () => void;
++  /** Leave the leaderboard overlay back to the underlying stage. */
++  onExitOverlay: () => void;
++  /** Go to the result stage (only meaningful when hasResult). */
++  onResult: () => void;
++};
++
++/**
++ * Phase D — the compact three-icon stage bar from the reference designs:
++ * crosshair (challenge), shield-check (result), star (leaderboard). The
++ * active stage carries an orange icon and the dot beneath it, exactly like
++ * the reference. Buttons are honest state, not fake navigation: the result
++ * button is disabled until a submission exists, and the leaderboard button
++ * toggles the real, data-driven standings overlay. All targets are ≥44 px.
++ */
++export const BottomNav = ({ active, hasResult, onLeaderboard, onExitOverlay, onResult }: BottomNavProps) => {
++  return (
++    <nav className="rf-nav" aria-label="Rangefinder stages">
++      {active === 'leaderboard' ? (
++        <button
++          type="button"
++          className="rf-nav-btn is-active"
++          onClick={onExitOverlay}
++          aria-label="Close the leaderboard"
++        >
++          <CrosshairIcon size={22} />
++          <i className="rf-nav-dot" aria-hidden="true" />
++        </button>
++      ) : (
++        <span className="rf-nav-btn is-active" aria-current={active === 'challenge' ? 'location' : undefined}>
++          <CrosshairIcon size={22} />
++          <i className="rf-nav-dot" aria-hidden="true" />
++          <span className="rf-visually-hidden">
++            {active === 'challenge' ? 'Challenge stage' : 'Challenge completed'}
++          </span>
++        </span>
++      )}
++
++      {hasResult ? (
++        <button
++          type="button"
++          className={`rf-nav-btn${active === 'result' ? ' is-active' : ''}`}
++          onClick={active === 'leaderboard' ? onResult : undefined}
++          aria-label="View result"
++        >
++          <ShieldCheckIcon size={22} />
++          {active === 'result' ? <i className="rf-nav-dot" aria-hidden="true" /> : null}
++        </button>
++      ) : (
++        <span className="rf-nav-btn is-disabled" aria-disabled="true">
++          <ShieldCheckIcon size={22} />
++          <span className="rf-visually-hidden">Result available after locking an estimate</span>
++        </span>
++      )}
++
++      <button
++        type="button"
++        className={`rf-nav-btn${active === 'leaderboard' ? ' is-active' : ''}`}
++        onClick={onLeaderboard}
++        aria-label={active === 'leaderboard' ? 'Close the leaderboard' : 'Open the leaderboard'}
++        aria-expanded={active === 'leaderboard'}
++      >
++        <StarIcon size={22} filled={active === 'leaderboard'} />
++        {active === 'leaderboard' ? <i className="rf-nav-dot" aria-hidden="true" /> : null}
++      </button>
++    </nav>
++  );
++};
+diff --git a/src/client/components/ChallengeCard.tsx b/src/client/components/ChallengeCard.tsx
+index 1fa8ec0..e9bebce 100644
+--- a/src/client/components/ChallengeCard.tsx
++++ b/src/client/components/ChallengeCard.tsx
+@@ -1,7 +1,7 @@
+ import { useState } from 'react';
+ import type React from 'react';
+ import { formatQuantity } from '../../shared/api';
+-import type { ChallengePublic, DateStamp } from '../../shared/api';
++import type { ChallengePublic } from '../../shared/api';
+ import {
+   caughtScorePreview,
+   formatPreviewPoints,
+@@ -17,8 +17,6 @@ type ChallengeCardProps = {
+   u: number;
+   disabled: boolean;
+   onChange: (l: number, u: number) => void;
+-  /** Server-derived challenge-day stamp; when stale the kick says whose day it is. */
+-  dateStamp?: DateStamp | undefined;
+ };
+ 
+ type Editing = 'lower' | 'upper' | null;
+@@ -44,7 +42,6 @@ export const ChallengeCard = ({
+   u,
+   disabled,
+   onChange,
+-  dateStamp,
+ }: ChallengeCardProps) => {
+   const [editing, setEditing] = useState<Editing>(null);
+   const [draft, setDraft] = useState('');
+@@ -195,26 +192,14 @@ export const ChallengeCard = ({
+ 
+   return (
+     <div style={{ display: 'contents' }}>
+-      <header className="rf-g-top">
+-        <div style={{ minWidth: 0 }}>
+-          <p className="rf-kick" style={{ margin: 0 }}>
+-            {dateStamp?.stale
+-              ? `The ${dateStamp.label} measurement`
+-              : 'Today’s measurement'}{' '}
+-            · log scale {challenge.minLabel}–{challenge.maxLabel}
+-          </p>
+-          <h2 className="rf-q">{challenge.prompt}</h2>
+-        </div>
+-      </header>
+-
+-      <div className="rf-counters" aria-hidden="false">
+-        {readout('lower', 'Lower bound', lowerVal, 'rf-edit-low')}
+-        <div className="rf-c-joint" aria-hidden="true">
+-          <i />
+-          <i />
+-        </div>
+-        {readout('upper', 'Upper bound', upperVal, 'rf-edit-high')}
+-      </div>
++      {/* Question card — the server's prompt, answer never present */}
++      <section className="rf-qcard">
++        <p className="rf-qcard-kick">TODAY’S QUESTION</p>
++        <h2 className="rf-q">{challenge.prompt}</h2>
++        <p className="rf-qcard-scale">
++          Log scale {challenge.minLabel}–{challenge.maxLabel}
++        </p>
++      </section>
+ 
+       {invalid !== null ? (
+         <p id="rf-edit-err" className="rf-c-err" role="alert">
+@@ -222,74 +207,78 @@ export const ChallengeCard = ({
+         </p>
+       ) : null}
+ 
+-      <RangeDial
+-        a={challenge.domain.a}
+-        b={challenge.domain.b}
+-        l={l}
+-        u={u}
+-        disabled={disabled}
+-        onChange={onChange}
+-      />
++      {/* MEASUREMENT PANEL — the visual centre of the screen */}
++      <section className="rf-panel" aria-label="Measurement panel">
++        <RangeDial
++          a={challenge.domain.a}
++          b={challenge.domain.b}
++          l={l}
++          u={u}
++          disabled={disabled}
++          onChange={onChange}
++        />
+ 
+-      <div className="rf-rulerzone">
+-        <div className="rf-ruler" aria-hidden="true">
+-          {decades.map((t) => (
+-            <span key={t}>{formatQuantity(Math.pow(10, t))}</span>
+-          ))}
++        <div className="rf-rulerzone">
++          <div className="rf-ruler" aria-hidden="true">
++            {decades.map((t) => (
++              <span key={t}>{formatQuantity(Math.pow(10, t))}</span>
++            ))}
++          </div>
+         </div>
+-      </div>
+ 
+-      <div className="rf-shift">
+-        <span className="rf-shift-label">Shift window</span>
+-        <div className="rf-shift-actions">
+-          <button
+-            type="button"
+-            className="rf-nudge"
+-            onClick={() => shiftWindow(-1)}
+-            disabled={shiftDisabled}
+-            aria-label="Shift the window left by 0.05 decades"
+-          >
+-            ◀ 0.05
+-          </button>
+-          <button
+-            type="button"
+-            className="rf-nudge"
+-            onClick={() => shiftWindow(1)}
+-            disabled={shiftDisabled}
+-            aria-label="Shift the window right by 0.05 decades"
+-          >
+-            0.05 ▶
+-          </button>
++        <div className="rf-counters" aria-hidden="false">
++          {readout('lower', 'Lower', lowerVal, 'rf-edit-low')}
++          <div className="rf-c-joint" aria-hidden="true">
++            <i />
++            <i />
++          </div>
++          {readout('upper', 'Upper', upperVal, 'rf-edit-high')}
+         </div>
+-      </div>
+ 
+-      <div className="rf-preview" aria-live="polite">
++        <p className="rf-width-chip" aria-live="polite">
++          <span>INTERVAL WIDTH</span>
++          <b>{width.toFixed(2)} dec</b>
++        </p>
++
+         <div className="rf-prev-row">
+-          <span className="rf-prev-cell">
+-            <span className="rf-prev-lab">Range width</span>
+-            <span className="rf-prev-num">{width.toFixed(2)} dec</span>
+-          </span>
+-          <span className="rf-prev-band">
+-            <span className="rf-prev-lab">Precision</span>
+-            <span className="rf-prev-num">{band.label}</span>
+-            <span className="rf-prev-meter" aria-hidden="true">
+-              <i style={{ left: `${band.fraction * 100}%` }} />
+-            </span>
+-          </span>
+           <span className="rf-prev-cell rf-prev-catch">
+             <span className="rf-prev-lab">If caught</span>
+-            <span className="rf-prev-num">{formatPreviewPoints(ifCaught)} pts</span>
++            <span className="rf-prev-num">{formatPreviewPoints(ifCaught)}</span>
+           </span>
+           <span className="rf-prev-cell rf-prev-outside">
+             <span className="rf-prev-lab">If just outside</span>
+-            <span className="rf-prev-num">{ifOutside.toFixed(1)} pts</span>
++            <span className="rf-prev-num">{ifOutside.toFixed(1)}</span>
++          </span>
++          <span className="rf-prev-band">
++            <span className="rf-prev-lab">Precision</span>
++            <span className="rf-prev-num">{band.label}</span>
+           </span>
+         </div>
+-        <p className="rf-prev-note">
+-          Risk figures come from the approved scoring formula at your current bounds — never from
+-          the answer. A miss farther out scores lower.
+-        </p>
+-      </div>
++
++        <div className="rf-shift">
++          <span className="rf-shift-label">Shift window</span>
++          <div className="rf-shift-actions">
++            <button
++              type="button"
++              className="rf-nudge"
++              onClick={() => shiftWindow(-1)}
++              disabled={shiftDisabled}
++              aria-label="Shift the window left by 0.05 decades"
++            >
++              ◀ 0.05
++            </button>
++            <button
++              type="button"
++              className="rf-nudge"
++              onClick={() => shiftWindow(1)}
++              disabled={shiftDisabled}
++              aria-label="Shift the window right by 0.05 decades"
++            >
++              0.05 ▶
++            </button>
++          </div>
++        </div>
++      </section>
+ 
+       <p className="rf-howto">
+         Drag the <b>L</b> and <b>R</b> handles (arrow keys fine-step, Shift jumps further), use the{' '}
+diff --git a/src/client/components/IdentityHeader.tsx b/src/client/components/IdentityHeader.tsx
+new file mode 100644
+index 0000000..a6e174a
+--- /dev/null
++++ b/src/client/components/IdentityHeader.tsx
+@@ -0,0 +1,34 @@
++import type React from 'react';
++import { initialsFor, UserCircleIcon } from './icons';
++
++type IdentityHeaderProps = {
++  /** Resolved public username (no u/ prefix) or null when unknown/unresolved. */
++  name: string | null | undefined;
++  /** True when the viewer is signed in to Reddit. */
++  loggedIn: boolean;
++  /** Right-side slot: submission-status / participants chip (or nothing). */
++  chip?: React.ReactNode | undefined;
++};
++
++/**
++ * Phase D — the compact player identity header from the reference designs:
++ * initials avatar (orange ring; generic user glyph when unresolved), a warm
++ * "Hello, u/name" greeting and a right-aligned status chip. Identity comes
++ * from the server (resolved server-side, never an ID); without a name the
++ * header stays honest — a generic player glyph, never a fabricated username.
++ */
++export const IdentityHeader = ({ name, loggedIn, chip }: IdentityHeaderProps) => {
++  const initials = name ? initialsFor(name) : null;
++  return (
++    <div className="rf-id">
++      <span className={`rf-id-avatar${initials ? '' : ' is-generic'}`} aria-hidden="true">
++        {initials ?? <UserCircleIcon size={22} />}
++      </span>
++      <span className="rf-id-hello">
++        Hello,{' '}
++        <b>{name ? `u/${name}` : loggedIn ? 'player' : 'guest'}</b>
++      </span>
++      {chip ? <span className="rf-id-chip-slot">{chip}</span> : null}
++    </div>
++  );
++};
+diff --git a/src/client/components/Leaderboard.tsx b/src/client/components/Leaderboard.tsx
+index d1e4929..d9ce894 100644
+--- a/src/client/components/Leaderboard.tsx
++++ b/src/client/components/Leaderboard.tsx
+@@ -1,9 +1,18 @@
+ import { useCallback, useEffect, useRef, useState } from 'react';
+ import type { ErrorResponse, LeaderboardEntry, LeaderboardResponse } from '../../shared/api';
+ import { formatUtcDayLabel } from '../../shared/dayKey';
++import { BottomNav } from './BottomNav';
++import { CrownIcon, initialsFor, RetryIcon, UserCircleIcon } from './icons';
++import { IdentityHeader } from './IdentityHeader';
+ 
+ type LeaderboardProps = {
+   onClose: () => void;
++  /** The viewer's resolved public username (header), null when unknown. */
++  viewerName: string | null | undefined;
++  /** Signed-in state — controls the identity header's honest greeting. */
++  loggedIn: boolean;
++  /** A finalized result exists for the viewer (enables the result nav stage). */
++  hasResult: boolean;
+ };
+ 
+ type LoadState =
+@@ -12,17 +21,20 @@ type LoadState =
+   | { status: 'ready'; data: LeaderboardResponse };
+ 
+ /**
+- * Phase C — the daily community leaderboard, presented as a modal overlay in
+- * the approved Alpine Precision language (graphite panel, brass accents,
+- * mineral-green wins, warm-ivory text). Every number comes from the server's
+- * /api/leaderboard read model: ranks, resolved public usernames (or neutral
+- * fallback labels) and the exact approved scores. No redesign of the game —
+- * this opens from the result screen's LEADERBOARD action and closes back to it.
++ * Phase D — the daily community leaderboard per the reference designs
++ * (Main.pdf: top-10 + outside-top-10 states; Stage3-States.pdf: loading /
++ * empty / error). A full-height panel on mobile, a centred card on desktop.
++ * Every number comes from the server's /api/leaderboard read model: ranks,
++ * resolved public usernames (or neutral fallback labels) and exact scores.
++ * No fabricated users, ranks or scores anywhere; raw Reddit user IDs never
++ * reach this component.
+  */
+-export const Leaderboard = ({ onClose }: LeaderboardProps) => {
++export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: LeaderboardProps) => {
+   const sheetRef = useRef<HTMLDivElement | null>(null);
++  const listRef = useRef<HTMLOListElement | null>(null);
++  const pinnedRef = useRef<HTMLDivElement | null>(null);
+   const [state, setState] = useState<LoadState>({ status: 'loading' });
+-  const [attempt, setAttempt] = useState(0);
++  const [pulse, setPulse] = useState(false);
+ 
+   useEffect(() => {
+     const onKey = (e: KeyboardEvent): void => {
+@@ -66,85 +78,150 @@ export const Leaderboard = ({ onClose }: LeaderboardProps) => {
+ 
+   useEffect(() => {
+     void load();
+-  }, [load, attempt]);
++  }, [load]);
+ 
+-  const dayLabel =
+-    state.status === 'ready' ? formatUtcDayLabel(Date.parse(`${state.data.day}T00:00:00Z`)) : null;
+-  const viewerInTop10 = state.status === 'ready' && state.data.entries.some((e) => e.isViewer);
++  const data = state.status === 'ready' ? state.data : null;
++  const viewerInList = data?.entries.some((e) => e.isViewer) ?? false;
++  const viewerOutside = Boolean(data?.viewer) && !viewerInList;
++  // Layout C (podium + rows 4+) when the viewer is inside the top 10 or not
++  // on the board at all; layout D (full list + pinned row) when outside.
++  const showPodium = data !== null && data.total > 0 && !viewerOutside;
++  const dayLabel = data ? formatUtcDayLabel(Date.parse(`${data.day}T00:00:00Z`)) : null;
++
++  /** MY POSITION — scrolls the list to the viewer's row / pulses the pinned row. */
++  const myPosition = (): void => {
++    if (!data) return;
++    // setState fires from rAF/timeouts (never synchronously in an effect).
++    const flash = (): void => {
++      setPulse(true);
++      window.setTimeout(() => setPulse(false), 1200);
++    };
++    if (viewerOutside) {
++      pinnedRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
++      window.requestAnimationFrame(flash);
++      return;
++    }
++    const row = listRef.current?.querySelector('.rf-lb-row.is-viewer');
++    if (row) {
++      row.scrollIntoView({ block: 'center', behavior: 'smooth' });
++      window.requestAnimationFrame(flash);
++    }
++  };
+ 
+   return (
+-    <div className="rf-modal-wrap" role="dialog" aria-modal="true" aria-label="Daily community leaderboard">
++    <div className="rf-modal-wrap rf-lb-wrap" role="dialog" aria-modal="true" aria-label="Daily community leaderboard">
+       <div className="rf-modal-backdrop" onClick={onClose} />
+       <div className="rf-modal rf-lb" ref={sheetRef} tabIndex={-1}>
+-        <div className="rf-modal-head">
+-          <span className="rf-modal-title">Community Standings</span>
+-          <button type="button" className="rf-modal-close" onClick={onClose} aria-label="Close">
+-            ✕
+-          </button>
+-        </div>
+-        <p className="rf-lb-day">
+-          {dayLabel ? (
+-            <>
+-              TODAY’S CHALLENGE · <b>{dayLabel}</b> UTC
+-            </>
+-          ) : (
+-            'TODAY’S CHALLENGE'
+-          )}
++        <button type="button" className="rf-modal-close rf-lb-close" onClick={onClose} aria-label="Close the leaderboard">
++          ✕
++        </button>
++
++        <IdentityHeader
++          name={viewerName}
++          loggedIn={loggedIn}
++          chip={
++            data ? (
++              <span className="rf-players-chip">
++                <b>[{data.total}]</b> players
++              </span>
++            ) : null
++          }
++        />
++
++        <h1 className="rf-screen-title">LEADERBOARD</h1>
++        <p className="rf-screen-date">
++          Today · UTC {dayLabel ?? '—'}
++          <span className="rf-screen-rule" aria-hidden="true" />
+         </p>
+ 
+         {state.status === 'loading' ? (
+-          <div className="rf-lb-state" aria-live="polite">
+-            <span className="rf-lb-pulse" aria-hidden="true" />
+-            <p>Reading the standings…</p>
++          <div className="rf-lb-skeleton" aria-live="polite" aria-label="Loading the standings">
++            {Array.from({ length: 6 }, (_, i) => (
++              <div className="rf-lb-sk-row" key={i} aria-hidden="true">
++                <span className="rf-lb-sk-rank" />
++                <span className="rf-lb-sk-avatar" />
++                <span className="rf-lb-sk-name" />
++                <span className="rf-lb-sk-score" />
++              </div>
++            ))}
+           </div>
+         ) : null}
+ 
+         {state.status === 'error' ? (
+           <div className="rf-lb-state" aria-live="polite">
+-            <p className="rf-lb-err">Standings are unavailable right now — {state.message}</p>
++            <p className="rf-lb-err-title">Can’t reach the leaderboard</p>
++            <p className="rf-lb-sub">Check your connection and try again.</p>
+             <button
+               type="button"
+-              className="rf-btn-ghost"
++              className="rf-btn rf-lb-retry"
+               onClick={() => {
+                 setState({ status: 'loading' });
+-                setAttempt((n) => n + 1);
++                void load();
+               }}
+             >
+-              TRY AGAIN
++              <RetryIcon size={18} />
++              Retry
+             </button>
+           </div>
+         ) : null}
+ 
+-        {state.status === 'ready' && state.data.total === 0 ? (
++        {state.status === 'ready' && data !== null && data.total === 0 ? (
+           <div className="rf-lb-state" aria-live="polite">
+-            <p>
+-              <b>No readings locked yet today.</b>
+-            </p>
+-            <p className="rf-lb-sub">Lock an estimate on the measurement screen to claim the first row.</p>
++            <p className="rf-lb-err-title">No readings yet</p>
++            <p className="rf-lb-sub">Be the first to submit today’s challenge.</p>
++            <button type="button" className="rf-btn rf-lb-retry" onClick={onClose}>
++              Play today’s challenge
++            </button>
+           </div>
+         ) : null}
+ 
+-        {state.status === 'ready' && state.data.total > 0 ? (
++        {data !== null && data.total > 0 ? (
+           <>
+-            <ol className="rf-lb-rows">
+-              {state.data.entries.map((e) => (
+-                <BoardRow key={`${e.rank}-${e.fallbackLabel}-${e.score}`} entry={e} />
++            {showPodium ? (
++              <button
++                type="button"
++                className="rf-lb-mypos"
++                onClick={myPosition}
++                disabled={!viewerInList}
++                aria-disabled={!viewerInList}
++              >
++                My position
++              </button>
++            ) : null}
++
++            {showPodium ? (
++              <div className={`rf-podium${pulse ? ' is-pulsing' : ''}`}>
++                {data.entries.slice(0, 3).map((e, i) => (
++                  <PodiumSpot key={`${e.rank}-${e.name ?? e.fallbackLabel}`} entry={e} place={i} />
++                ))}
++              </div>
++            ) : null}
++
++            <ol className={`rf-lb-list${showPodium ? '' : ' is-full'}`} ref={listRef}>
++              {(showPodium ? data.entries.slice(3) : data.entries).map((e, i, arr) => (
++                <BoardRow
++                  key={`${e.rank}-${e.name ?? e.fallbackLabel}-${i}`}
++                  entry={e}
++                  tied={i > 0 && arr[i - 1]!.score === e.score}
++                />
+               ))}
+             </ol>
+-            {state.data.viewer && !viewerInTop10 ? (
++
++            {data.viewer && viewerOutside ? (
+               <>
+                 <div className="rf-lb-gap" aria-hidden="true">
+                   <span />
+                   <span />
+                   <span />
+                 </div>
+-                <ol className="rf-lb-rows is-viewer-solo">
+-                  <BoardRow entry={state.data.viewer} />
+-                </ol>
++                <div className={`rf-lb-pinned${pulse ? ' is-pulsing' : ''}`} ref={pinnedRef}>
++                  <BoardRow entry={data.viewer} tied={false} pinned />
++                </div>
+               </>
+             ) : null}
++
+             <p className="rf-lb-total">
+-              <b>{state.data.total}</b> {state.data.total === 1 ? 'player' : 'players'} with locked readings
++              <b>{data.total}</b> {data.total === 1 ? 'player' : 'players'} with locked readings
+               today
+             </p>
+             <p className="rf-lb-note">
+@@ -154,22 +231,83 @@ export const Leaderboard = ({ onClose }: LeaderboardProps) => {
+             </p>
+           </>
+         ) : null}
++
++        <BottomNav
++          active="leaderboard"
++          hasResult={hasResult}
++          onLeaderboard={onClose}
++          onExitOverlay={onClose}
++          onResult={onClose}
++        />
+       </div>
+     </div>
+   );
+ };
+ 
+-/** One board row — rank medal, resolved name (or fallback), exact score. */
+-const BoardRow = ({ entry }: { entry: LeaderboardEntry }) => {
+-  const medal = entry.rank <= 3 ? ` rf-lb-medal-${entry.rank}` : '';
++/** Podium column — 1st centre (crown, orange), 2nd left (teal), 3rd right (blue). */
++const PodiumSpot = ({ entry, place }: { entry: LeaderboardEntry; place: number }) => {
++  const placeClass = [' is-first', ' is-second', ' is-third'][place];
++  const initials = entry.name ? initialsFor(entry.name) : null;
++  return (
++    <div className={`rf-pod${placeClass}${entry.isViewer ? ' is-viewer' : ''}`}>
++      {place === 0 ? (
++        <span className="rf-pod-crown" aria-hidden="true">
++          <CrownIcon size={20} />
++        </span>
++      ) : (
++        <span className="rf-pod-badge" aria-hidden="true">
++          {entry.rank}
++        </span>
++      )}
++      <span className={`rf-pod-avatar${initials ? '' : ' is-generic'}`} aria-hidden="true">
++        {initials ?? <UserCircleIcon size={22} />}
++      </span>
++      <span className="rf-pod-name">{entry.isViewer ? 'You' : entry.name ? `u/${entry.name}` : entry.fallbackLabel}</span>
++      <span className="rf-pod-score">{entry.score.toFixed(1)}</span>
++    </div>
++  );
++};
++
++/** One ranked row — rank (with '=' tie prefix), avatar, name, exact score. */
++const BoardRow = ({
++  entry,
++  tied,
++  pinned,
++}: {
++  entry: LeaderboardEntry;
++  tied: boolean;
++  pinned?: boolean | undefined;
++}) => {
++  const initials = entry.name ? initialsFor(entry.name) : null;
+   return (
+-    <li className={`rf-lb-row${entry.isViewer ? ' is-viewer' : ''}${medal}`}>
+-      <span className="rf-lb-rank" aria-label={`rank ${entry.rank}`}>
+-        {entry.rank}
++    <li
++      className={[
++        'rf-lb-row',
++        entry.isViewer ? 'is-viewer' : '',
++        pinned ? 'is-pinned' : '',
++        entry.rank <= 3 ? `rf-lb-medal-${entry.rank}` : '',
++      ]
++        .filter(Boolean)
++        .join(' ')}
++    >
++      <span className="rf-lb-rank" aria-label={`rank ${entry.rank}${tied ? ', tied' : ''}`}>
++        {tied ? `=${entry.rank}` : entry.rank}
++      </span>
++      <span className={`rf-lb-avatar${initials ? '' : ' is-generic'}`} aria-hidden="true">
++        {initials ?? <UserCircleIcon size={18} />}
+       </span>
+       <span className="rf-lb-name">
+-        {entry.isViewer ? <span className="rf-lb-you">YOU</span> : null}
+-        {entry.name ?? (entry.isViewer ? null : entry.fallbackLabel)}
++        <span className="rf-lb-nametext">
++          {entry.isViewer ? (
++            <>
++              <span className="rf-lb-you">YOU</span>
++              {entry.name ? `u/${entry.name}` : null}
++            </>
++          ) : (
++            entry.name ?? entry.fallbackLabel
++          )}
++        </span>
++        <span className="rf-lb-subline">aggregate score</span>
+       </span>
+       <span className={`rf-lb-score${entry.score < 0 ? ' is-negative' : ''}`}>
+         {entry.score.toFixed(1)}
+diff --git a/src/client/components/ResultReveal.tsx b/src/client/components/ResultReveal.tsx
+index 6787762..babf4d6 100644
+--- a/src/client/components/ResultReveal.tsx
++++ b/src/client/components/ResultReveal.tsx
+@@ -1,8 +1,8 @@
+-import { useEffect, useRef, useState } from 'react';
++import { useEffect, useState } from 'react';
+ import { formatQuantity } from '../../shared/api';
+-import type { ChallengePublic, DateStamp, ScoreRecord, StateResponse } from '../../shared/api';
+-import { formatUtcDayLabel } from '../../shared/dayKey';
+-import { NEAR_MISS_DECADES, tierFor, verdictLine } from '../../shared/tiers';
++import type { ChallengePublic, ScoreRecord, StateResponse } from '../../shared/api';
++import { NEAR_MISS_DECADES } from '../../shared/tiers';
++import { TrophyIcon } from './icons';
+ 
+ type ResultRevealProps = {
+   challenge: ChallengePublic;
+@@ -10,31 +10,27 @@ type ResultRevealProps = {
+   alreadySubmitted: boolean;
+   /** Real daily stats from /api/state — rendered only when actually present. */
+   daily?: StateResponse['daily'];
+-  /** Server-derived challenge-day stamp — the postmark dates the CHALLENGE, not the clock. */
+-  dateStamp?: DateStamp | undefined;
+-  /** Opens the share sheet (Stage 3.7). */
++  /** Opens the share sheet. */
+   onShare?: () => void;
+-  /** Opens the daily community leaderboard (Phase C). */
++  /** Opens the daily community leaderboard. */
+   onLeaderboard?: () => void;
+ };
+ 
+-type Phase = 'pulse' | 'travel' | 'stamp' | 'story';
+-
+ /**
+- * The reveal (Stage 3.7): a ~3s choreography — the player's window pulses,
+- * the truth pin drops from above and slides along the log scale, the tier
+- * postmark stamps (screen shake on caught, a gentle rock on near misses),
+- * the gauge count-up settles EXACTLY on the server score (negatives
+- * included), then explanation/source/stats fade in. Tap "Skip" (or
+- * prefers-reduced-motion) to land on the final state instantly.
+- * Every displayed number is server-verified; the count-up is display-only.
++ * Phase D — the result stage per the reference design: a compact identity
++ * header lives at screen level (game.tsx); this component shows the
++ * prominent server score, the interval comparison strip (window vs. the
++ * revealed truth), the LOWER / ANSWER / UPPER columns and the two real
++ * actions. Every number is server-verified; a single one-shot entrance
++ * transition (disabled under prefers-reduced-motion) replaces the old
++ * multi-second choreography. The revealed answer appears ONLY here — the
++ * legitimate post-finalization result stage.
+  */
+ export const ResultReveal = ({
+   challenge,
+   result,
+   alreadySubmitted,
+   daily,
+-  dateStamp,
+   onShare,
+   onLeaderboard,
+ }: ResultRevealProps) => {
+@@ -56,113 +52,25 @@ export const ResultReveal = ({
+   const gapWidth = Math.abs(bandEdge - truthPct);
+   const showGap = !result.caught && gapWidth > 4;
+ 
+-  const reducedMotion = useState(
+-    () =>
+-      typeof window !== 'undefined' &&
+-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+-  )[0];
+-
+-  const [phase, setPhase] = useState<Phase>(() => (reducedMotion ? 'story' : 'pulse'));
+-  const [skipped, setSkipped] = useState(reducedMotion);
+-  const [shake, setShake] = useState(false);
+-  const [rock, setRock] = useState(false);
+-  const timersRef = useRef<number[]>([]);
+-
++  // One-shot entrance: the strip's truth pin settles into place (CSS
++  // transition; no-op under prefers-reduced-motion).
++  const [ready, setReady] = useState(false);
+   useEffect(() => {
+-    if (reducedMotion) return;
+-    const t = (fn: () => void, ms: number): void => {
+-      timersRef.current.push(window.setTimeout(fn, ms));
+-    };
+-    t(() => setPhase('travel'), 900);
+-    t(() => setPhase('stamp'), 2000);
+-    t(() => {
+-      if (result.caught) {
+-        setShake(true);
+-        window.setTimeout(() => setShake(false), 400);
+-      } else if (missDistance !== null && missDistance < NEAR_MISS_DECADES) {
+-        setRock(true);
+-        window.setTimeout(() => setRock(false), 450);
+-      }
+-    }, 2050);
+-    t(() => setPhase('story'), 3250);
+-    return () => {
+-      timersRef.current.forEach((id) => window.clearTimeout(id));
+-      timersRef.current = [];
+-    };
+-    // Choreography runs once per mount.
+-    // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, [reducedMotion]);
+-
+-  const skipAll = (): void => {
+-    timersRef.current.forEach((id) => window.clearTimeout(id));
+-    timersRef.current = [];
+-    setSkipped(true);
+-    setShown(result.S); // exact, immediately
+-    setPhase('story');
+-  };
+-
+-  // Score count-up (display only) — settles EXACTLY on the server value.
+-  const [shown, setShown] = useState(reducedMotion ? result.S : 0);
+-  useEffect(() => {
+-    if (reducedMotion) return;
+-    if (phase !== 'stamp' && phase !== 'story') return;
+-    if (skipped) return;
+-    let raf = 0;
+-    const start = performance.now();
+-    const duration = phase === 'stamp' ? 950 : 400;
+-    const tick = (t: number): void => {
+-      const p = Math.min((t - start) / duration, 1);
+-      const eased = 1 - Math.pow(1 - p, 3);
+-      setShown(p < 1 ? result.S * eased : result.S);
+-      if (p < 1) raf = requestAnimationFrame(tick);
+-    };
+-    raf = requestAnimationFrame(tick);
++    const raf = requestAnimationFrame(() => setReady(true));
+     return () => cancelAnimationFrame(raf);
+-  }, [phase, reducedMotion, result.S, skipped]);
+-
+-  // Needle sweep: gated on the stamp phase; negative scores pin at 0 while
+-  // the numeral shows the exact negative.
+-  const NEEDLE_ZERO = -90;
+-  const [needle, setNeedle] = useState(NEEDLE_ZERO);
+-  useEffect(() => {
+-    if (phase !== 'stamp' && phase !== 'story') return;
+-    const angle = NEEDLE_ZERO + (Math.max(Math.min(result.S, 100), 0) / 100) * 180;
+-    let raf2 = 0;
+-    const raf1 = requestAnimationFrame(() => {
+-      raf2 = requestAnimationFrame(() => setNeedle(angle));
+-    });
+-    return () => {
+-      cancelAnimationFrame(raf1);
+-      cancelAnimationFrame(raf2);
+-    };
+-  }, [phase, result.S, NEEDLE_ZERO]);
+-  // Reduced motion: CSS disables the transition, so the double-rAF update
+-  // above lands instantly — no synchronous setState needed here.
++  }, []);
+ 
+   const decades: number[] = [];
+   for (let t = Math.ceil(challenge.domain.a); t <= Math.floor(challenge.domain.b); t++) {
+     decades.push(t);
+   }
+ 
+-  const tier = tierFor(result.S, result.caught);
+-  const line = verdictLine({
+-    caught: result.caught,
+-    score: result.S,
+-    missDistanceDecades: missDistance,
+-  });
+-  const isStory = phase === 'story';
+-  // The postmark dates the CHALLENGE the result belongs to (server-derived),
+-  // never the live clock — sharing/viewing an old post must not print today's date.
+-  const date = dateStamp ? dateStamp.label : formatUtcDayLabel();
+-
+-  // Countdown to the next UTC challenge (single date source: UTC arithmetic,
+-  // same convention as shared/dayKey). Ticks only once the story is visible.
++  // Countdown to the next UTC challenge (single date source: UTC arithmetic).
+   const [now, setNow] = useState(() => Date.now());
+   useEffect(() => {
+-    if (!isStory) return;
+     const id = window.setInterval(() => setNow(Date.now()), 1000);
+     return () => window.clearInterval(id);
+-  }, [isStory]);
++  }, []);
+   const cd = new Date(now);
+   const nextUtcMidnight = Date.UTC(cd.getUTCFullYear(), cd.getUTCMonth(), cd.getUTCDate() + 1);
+   const msLeft = Math.max(0, nextUtcMidnight - now);
+@@ -171,78 +79,25 @@ export const ResultReveal = ({
+   const ss = String(Math.floor((msLeft % 60000) / 1000)).padStart(2, '0');
+ 
+   return (
+-    <div
+-      className={`rf-result${shake ? ' rf-shake' : ''}${rock ? ' rf-rock' : ''}${skipped ? ' is-skipped' : ''} phase-${phase}`}
+-      data-caught={String(result.caught)}
+-      data-tier={tier.id}
+-    >
+-      <header className="rf-rv-head">
+-        <p className="rf-kick" style={{ margin: 0 }}>
+-          <span className="rf-verdict-chip">{tier.label}</span>
+-          {!isStory ? (
+-            <button type="button" className="rf-rv-skip" onClick={skipAll}>
+-              Skip ▸▸
+-            </button>
+-          ) : null}
++    <div className={`rf-result${ready ? ' is-ready' : ''}`} data-caught={String(result.caught)}>
++      <section className="rf-scorebox" aria-live="polite">
++        <p className="rf-scorebox-label">YOUR SCORE</p>
++        <p className={`rf-scorebox-num${result.S < 0 ? ' is-negative' : ''}`}>
++          {result.S.toFixed(1)}
+         </p>
+-        <p className="rf-verdict-line">
+-          {result.caught ? (
+-            <>
+-              the truth sits <b>inside</b> your window —{' '}
+-              <b>
+-                {formatQuantity(Math.pow(10, result.l))}–{formatQuantity(Math.pow(10, result.u))}{' '}
+-                {challenge.unit}
+-              </b>{' '}
+-              held it.
+-            </>
+-          ) : (
+-            <>
+-              the truth sits <b>outside</b> your window —{' '}
+-              <b>
+-                {formatQuantity(Math.pow(10, result.l))}–{formatQuantity(Math.pow(10, result.u))}{' '}
+-                {challenge.unit}
+-              </b>{' '}
+-              {missFactor != null ? <>was {missFactor.toFixed(2)}× beyond your nearest bound</> : <>missed it</>}
+-              {result.S > 0 ? <> — tight enough to <b>keep points</b></> : null}.
+-            </>
+-          )}
++        <p className="rf-scorebox-sub">
++          W {result.W.toFixed(3)} · R {span.toFixed(1)} decades
++          {alreadySubmitted ? ' · restored reading' : ''}
+         </p>
+-        {alreadySubmitted ? <span className="rf-restored">Restored reading · earlier submission</span> : null}
+-        <svg
+-          className={`rf-postmark${phase === 'stamp' && !skipped ? ' play' : ''}`}
+-          width="150"
+-          height="120"
+-          viewBox="0 0 150 120"
+-          aria-hidden="true"
+-        >
+-          <g stroke="currentColor" strokeWidth="2" fill="none" opacity=".8">
+-            <path d="M4 46 q9 -6 18 0 t18 0 t18 0" />
+-            <path d="M10 58 q9 -6 18 0 t18 0 t18 0" />
+-            <path d="M4 70 q9 -6 18 0 t18 0 t18 0" />
+-          </g>
+-          <circle cx="98" cy="58" r="46" fill="none" stroke="currentColor" strokeWidth="2.5" />
+-          <circle cx="98" cy="58" r="38" fill="none" stroke="currentColor" strokeWidth="1.2" />
+-          <g fill="currentColor" textAnchor="middle">
+-            <text x="98" y="48" fontFamily="Georgia, 'Times New Roman', serif" fontSize="14" fontWeight="700" letterSpacing="1">
+-              {tier.label}
+-            </text>
+-            <text x="98" y="64" fontFamily="Menlo, Consolas, monospace" fontSize="8.5" letterSpacing="1.5">
+-              RANGEFINDER
+-            </text>
+-            <text x="98" y="80" fontFamily="Menlo, Consolas, monospace" fontSize="8" letterSpacing="1">
+-              {date}
+-            </text>
+-          </g>
+-        </svg>
+-      </header>
++        {!result.caught && result.S < 0 ? (
++          <p className="rf-flag">negative — the miss penalty outweighed your window</p>
++        ) : null}
++      </section>
+ 
+-      <div className="rf-rv-stripzone">
++      <section className="rf-compare" aria-label="Interval comparison with the revealed answer">
+         <div className="rf-rail" aria-hidden="true">
+           <div className="rf-dim" style={{ left: 0, width: `${left}%` }} />
+-          <div
+-            className={`rf-window${phase === 'pulse' ? ' is-pulsing' : ''}`}
+-            style={{ left: `${left}%`, width: `${width}%` }}
+-          />
++          <div className="rf-window" style={{ left: `${left}%`, width: `${width}%` }} />
+           <div className="rf-dim" style={{ left: `${left + width}%`, right: 0 }} />
+           {decades.map((t) => (
+             <span key={t} className="rf-decmark" style={{ left: `${toPct(t)}%` }} />
+@@ -255,51 +110,52 @@ export const ResultReveal = ({
+             </span>
+           ) : null}
+         </div>
+-        {/* The truth pin lives OUTSIDE the rail so its bezel is never clipped
+-            by the rail's overflow rounding; the stripzone carries the headroom. */}
+-        <span className="rf-truth" style={{ ['--rf-tl' as string]: `${truthPct}%` }}>
++        {/* The truth pin lives OUTSIDE the rail so its bezel is never clipped. */}
++        <span
++          className="rf-truth"
++          style={{ ['--rf-tl' as string]: `${truthPct}%` }}
++          aria-hidden="true"
++        >
+           <i className="rf-bezel" />
+-          <span className="rf-truth-chip">
+-            TRUE · {result.answerLabel} {result.unit}
+-          </span>
+         </span>
+-        <div className="rf-ruler">
++        <div className="rf-ruler" aria-hidden="true">
+           {decades.map((t) => (
+-            <span key={t} aria-hidden="true">
+-              {formatQuantity(Math.pow(10, t))}
+-            </span>
++            <span key={t}>{formatQuantity(Math.pow(10, t))}</span>
+           ))}
+         </div>
+-      </div>
+ 
+-      <div className="rf-gauge-row">
+-        <svg className="rf-gauge" viewBox="0 0 300 170" aria-hidden="true">
+-          <path className="rf-g-track" d="M 46 148 A 104 104 0 0 1 254 148" strokeWidth="14" fill="none" />
+-          <path className="rf-g-ticks" d="M 46 148 A 104 104 0 0 1 254 148" strokeWidth="2" strokeDasharray="2 8.6" fill="none" />
+-          <text className="rf-g-label" x="40" y="164" textAnchor="middle">0</text>
+-          <text className="rf-g-label" x="150" y="32" textAnchor="middle">50</text>
+-          <text className="rf-g-label" x="260" y="164" textAnchor="middle">100</text>
+-          <g className="rf-gneedle" style={{ ['--rf-a' as string]: `${needle}deg` }}>
+-            <line x1="150" y1="148" x2="150" y2="56" strokeWidth="3.5" strokeLinecap="round" />
+-            <circle cx="150" cy="148" r="9" strokeWidth="1.5" />
+-          </g>
+-        </svg>
+-        <div className="rf-score">
+-          <span className="rf-score-num" aria-live="polite">
+-            {shown.toFixed(1)}
+-          </span>
+-          <span className="rf-score-lab">Rangefinder score</span>
+-          <span className="rf-wr">
+-            W {result.W.toFixed(3)} · R {span.toFixed(1)} decades
+-          </span>
+-          {!result.caught && result.S < 0 ? (
+-            <span className="rf-flag">negative — the miss penalty outweighed your window</span>
+-          ) : null}
+-        </div>
+-      </div>
++        <dl className="rf-anscols">
++          <div className="rf-anscol">
++            <dt>LOWER</dt>
++            <dd>{formatQuantity(Math.pow(10, result.l))}</dd>
++          </div>
++          <div className="rf-anscol is-answer">
++            <dt>ANSWER</dt>
++            <dd>
++              {result.answerLabel} {result.unit}
++            </dd>
++          </div>
++          <div className="rf-anscol">
++            <dt>UPPER</dt>
++            <dd>{formatQuantity(Math.pow(10, result.u))}</dd>
++          </div>
++        </dl>
+ 
+-      <div className={`rf-story${isStory ? ' is-visible' : ''}`}>
+-        <p className="rf-quip">“{line}”</p>
++        <p className={`rf-caught-line${result.caught ? ' is-caught' : ' is-missed'}`}>
++          {result.caught ? (
++            <>
++              the truth sat <b>inside</b> your window
++              {missDistance !== null && missDistance < NEAR_MISS_DECADES
++                ? ' — a close call held.'
++                : '.'}
++            </>
++          ) : (
++            <>
++              the truth sat <b>outside</b> your window
++              {missFactor != null ? <> — {missFactor.toFixed(2)}× beyond your nearest bound.</> : '.'}
++            </>
++          )}
++        </p>
+         {daily && daily.players > 0 ? (
+           daily.percentile != null ? (
+             <p className="rf-daily">
+@@ -309,44 +165,37 @@ export const ResultReveal = ({
+             <p className="rf-daily">Be among the first today — {daily.players} playing so far</p>
+           )
+         ) : null}
+-        <p className="rf-countdown" role="timer" aria-label="Time until the next challenge">
+-          Next challenge in <b>{hh}:{mm}:{ss}</b> UTC
+-        </p>
+-        <p className="rf-answer">
+-          Verified answer: <b>{result.answerLabel} {result.unit}</b> —{' '}
+-          {result.caught ? (
+-            <span className="rf-truthword caught">inside your range.</span>
+-          ) : (
+-            <>
+-              <span className="rf-truthword missed">outside your range</span>
+-              {missFactor != null ? <> — about {missFactor.toFixed(2)}× beyond your nearest bound.</> : <>.</>}
+-            </>
+-          )}
+-        </p>
+-        <p className="rf-hint" style={{ textAlign: 'center' }}>
+-          {result.explanation}
+-        </p>
+-        <div className="rf-source">
++      </section>
++
++      <p className="rf-hint rf-explain">
++        {result.explanation}{' '}
++        <span className="rf-source">
+           Source:{' '}
+           <a href={challenge.source.url} target="_blank" rel="noreferrer">
+             {challenge.source.name}
+           </a>
++        </span>
++      </p>
++
++      <p className="rf-countdown" role="timer" aria-label="Time until the next challenge">
++        Next challenge in <b>{hh}:{mm}:{ss}</b> UTC
++      </p>
++
++      {onShare || onLeaderboard ? (
++        <div className="rf-rv-actions">
++          {onShare ? (
++            <button type="button" className="rf-btn rf-share-btn" onClick={onShare}>
++              Share Reading
++            </button>
++          ) : null}
++          {onLeaderboard ? (
++            <button type="button" className="rf-btn-2 rf-lb-open" onClick={onLeaderboard}>
++              <TrophyIcon size={18} />
++              Leaderboard
++            </button>
++          ) : null}
+         </div>
+-        {onShare || onLeaderboard ? (
+-          <div className="rf-rv-actions">
+-            {onShare ? (
+-              <button type="button" className="rf-btn rf-share-btn" onClick={onShare}>
+-                SHARE READING
+-              </button>
+-            ) : null}
+-            {onLeaderboard ? (
+-              <button type="button" className="rf-btn-2" onClick={onLeaderboard}>
+-                LEADERBOARD
+-              </button>
+-            ) : null}
+-          </div>
+-        ) : null}
+-      </div>
++      ) : null}
+     </div>
+   );
+ };
+diff --git a/src/client/components/icons.tsx b/src/client/components/icons.tsx
+new file mode 100644
+index 0000000..62ca248
+--- /dev/null
++++ b/src/client/components/icons.tsx
+@@ -0,0 +1,103 @@
++/* eslint-disable react-refresh/only-export-components -- the initials helper
++   is cohesive with the avatar icons it serves; splitting it would scatter the
++   icon language across files. */
++// Shared SVG icon set (Phase D restructure). The repository has no icon
++// dependency (package.json audited: only react/react-dom/hono/devvit), so a
++// small local set keeps the icon language consistent — Lucide-style 24px
++// geometry, uniform stroke width, currentColor, no emoji or Unicode symbols.
++// Every icon is decorative-by-default; accessible labels live on the
++// controls that render them (aria-label / visually hidden text).
++
++type IconProps = {
++  /** Rendered size in px (default 20). */
++  size?: number | undefined;
++  /** Extra classes for sizing/colour hooks. */
++  className?: string | undefined;
++  /** Accessible name when the icon stands alone; omit inside labelled controls. */
++  label?: string | undefined;
++};
++
++const base = (size: number | undefined, className: string | undefined, label: string | undefined) => ({
++  width: size ?? 20,
++  height: size ?? 20,
++  viewBox: '0 0 24 24',
++  fill: 'none',
++  stroke: 'currentColor',
++  strokeWidth: 1.8,
++  strokeLinecap: 'round' as const,
++  strokeLinejoin: 'round' as const,
++  className,
++  'aria-hidden': label === undefined ? (true as const) : undefined,
++  role: label === undefined ? undefined : ('img' as const),
++  'aria-label': label,
++});
++
++/** Daily challenge — precision crosshair. */
++export const CrosshairIcon = ({ size, className, label }: IconProps) => (
++  <svg {...base(size, className, label)}>
++    <circle cx="12" cy="12" r="7" />
++    <circle cx="12" cy="12" r="2.6" />
++    <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
++  </svg>
++);
++
++/** Result — verified reading. */
++export const ShieldCheckIcon = ({ size, className, label }: IconProps) => (
++  <svg {...base(size, className, label)}>
++    <path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6l7-3z" />
++    <path d="M9.2 12.1l2 2 3.6-4" />
++  </svg>
++);
++
++/** Leaderboard — the standings. */
++export const StarIcon = ({ size, className, label, filled }: IconProps & { filled?: boolean }) => (
++  <svg {...base(size, className, label)} fill={filled ? 'currentColor' : 'none'}>
++    <path d="M12 3.6l2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8L12 3.6z" />
++  </svg>
++);
++
++/** Leaderboard action. */
++export const TrophyIcon = ({ size, className, label }: IconProps) => (
++  <svg {...base(size, className, label)}>
++    <path d="M8 4h8v5a4 4 0 01-8 0V4z" />
++    <path d="M8 5H5a3 3 0 003 4M16 5h3a3 3 0 01-3 4" />
++    <path d="M12 13v3M9 20h6M10 16h4l.6 4h-5.2l.6-4z" />
++  </svg>
++);
++
++/** First place. */
++export const CrownIcon = ({ size, className, label }: IconProps) => (
++  <svg {...base(size, className, label)} fill="currentColor" stroke="none">
++    <path d="M4 8.5l4 3 4-6 4 6 4-3-1.6 9H5.6L4 8.5z" />
++  </svg>
++);
++
++/** Unresolved / generic player. */
++export const UserCircleIcon = ({ size, className, label }: IconProps) => (
++  <svg {...base(size, className, label)}>
++    <circle cx="12" cy="12" r="9" />
++    <circle cx="12" cy="10" r="3.2" />
++    <path d="M5.8 18.4c1.3-2.4 3.6-3.6 6.2-3.6s4.9 1.2 6.2 3.6" />
++  </svg>
++);
++
++/** Close. */
++export const CloseIcon = ({ size, className, label }: IconProps) => (
++  <svg {...base(size, className, label)}>
++    <path d="M6 6l12 12M18 6L6 18" />
++  </svg>
++);
++
++/** Retry. */
++export const RetryIcon = ({ size, className, label }: IconProps) => (
++  <svg {...base(size, className, label)}>
++    <path d="M3.5 12a8.5 8.5 0 1114.9 5.6" />
++    <path d="M18.5 21v-4h-4" />
++  </svg>
++);
++
++/** Extracts up-to-two leading alphanumerics for an initials avatar. */
++export function initialsFor(name: string): string {
++  const clean = name.replace(/^u\//, '').replace(/[^a-zA-Z0-9]/g, '');
++  return (clean.slice(0, 2) || '??').toUpperCase();
++}
+diff --git a/src/client/game.tsx b/src/client/game.tsx
+index 8d0da02..dfba1f9 100644
+--- a/src/client/game.tsx
++++ b/src/client/game.tsx
+@@ -1,6 +1,7 @@
+ import './index.css';
+ 
+ import { useCallback, useEffect, useRef, useState } from 'react';
++import type React from 'react';
+ import { StrictMode } from 'react';
+ import { createRoot } from 'react-dom/client';
+ import type {
+@@ -12,7 +13,9 @@ import type {
+   SubmitResponse,
+ } from '../shared/api';
+ import { formatUtcDayLabel } from '../shared/dayKey';
++import { BottomNav } from './components/BottomNav';
+ import { ChallengeCard } from './components/ChallengeCard';
++import { IdentityHeader } from './components/IdentityHeader';
+ import { Leaderboard } from './components/Leaderboard';
+ import { ShareSheet } from './components/ShareSheet';
+ import { ResultReveal } from './components/ResultReveal';
+@@ -29,7 +32,9 @@ type GameMode = {
+   u: number;
+   message: string | null;
+   /** The challenge's own day stamp (server-derived) — never the live clock. */
+-  stamp: DateStamp | null;
++  stamp: (DateStamp & { iso: string }) | null;
++  /** The signed-in viewer's resolved public username (null when unknown). */
++  viewerName: string | null;
+ };
+ 
+ const DEFAULT_VIEW = { l: 3.0, u: 5.0 }; // centred, wide start (never leaks the answer)
+@@ -62,6 +67,7 @@ export const App = () => {
+     u: DEFAULT_VIEW.u,
+     message: null,
+     stamp: null,
++    viewerName: null,
+   });
+   const draftTimer = useRef<number | null>(null);
+   const dirtyRef = useRef(false);
+@@ -88,7 +94,9 @@ export const App = () => {
+               ? formatUtcDayLabel(Date.parse(data.day))
+               : formatUtcDayLabel(Date.parse(data.today)),
+             stale: data.day !== null && data.day !== data.today,
++            iso: data.day ?? data.today,
+           },
++          viewerName: data.viewerName ?? null,
+         });
+         setDaily(data.daily);
+       } catch (err) {
+@@ -255,14 +263,21 @@ export const App = () => {
+     );
+   }
+ 
+-  const header = (
+-    <header className="rf-nameplate">
+-      <span className="rf-brand">RANGEFINDER</span>
+-      <span className="rf-rule" aria-hidden="true" />
+-      <span className="rf-meta">
+-        {mode.stamp ? mode.stamp.label : formatUtcDayLabel()}
+-      </span>
+-    </header>
++  // Phase D — compact player identity header + screen heading block (the
++  // reference layout): avatar + greeting + status chip, then the stage title
++  // with the challenge's own UTC date rule.
++  const stampIso = mode.stamp?.iso ?? null;
++  const heading = (title: string) => (
++    <>
++      <h1 className="rf-screen-title">{title}</h1>
++      <p className="rf-screen-date">
++        {mode.stamp?.stale ? 'That day' : 'Today'} · UTC {stampIso ?? '—'}
++        <span className="rf-screen-rule" aria-hidden="true" />
++      </p>
++    </>
++  );
++  const identity = (chip: React.ReactNode) => (
++    <IdentityHeader name={mode.viewerName} loggedIn={mode.loggedIn} chip={chip} />
+   );
+   const staleNotice =
+     mode.stamp && mode.stamp.stale ? (
+@@ -276,14 +291,18 @@ export const App = () => {
+     return (
+       <div className="rf-app">
+         <div className="rf-body">
+-        {header}
++        {identity(
++          <span className={`rf-status-chip ${mode.result.caught ? 'is-caught' : 'is-missed'}`}>
++            {mode.result.caught ? 'CAUGHT' : 'MISSED'}
++          </span>
++        )}
+         {staleNotice}
++        {heading('RESULT')}
+         <ResultReveal
+           challenge={mode.challenge}
+           result={mode.result}
+           alreadySubmitted={mode.alreadySubmitted}
+           daily={daily}
+-          dateStamp={mode.stamp ?? undefined}
+           onShare={() => setShareOpen(true)}
+           onLeaderboard={() => setLbOpen(true)}
+         />
+@@ -291,6 +310,13 @@ export const App = () => {
+           New challenges daily. Discuss the answer in the comments — no spoilers for late players,
+           please.
+         </p>
++        <BottomNav
++          active="result"
++          hasResult
++          onLeaderboard={() => setLbOpen(true)}
++          onExitOverlay={() => setLbOpen(false)}
++          onResult={() => setLbOpen(false)}
++        />
+         {shareOpen ? (
+           <ShareSheet
+             challenge={mode.challenge}
+@@ -300,7 +326,14 @@ export const App = () => {
+             onClose={() => setShareOpen(false)}
+           />
+         ) : null}
+-        {lbOpen ? <Leaderboard onClose={() => setLbOpen(false)} /> : null}
++        {lbOpen ? (
++          <Leaderboard
++            viewerName={mode.viewerName}
++            loggedIn={mode.loggedIn}
++            hasResult
++            onClose={() => setLbOpen(false)}
++          />
++        ) : null}
+         </div>
+       </div>
+     );
+@@ -309,15 +342,19 @@ export const App = () => {
+   return (
+     <div className="rf-app">
+       <div className="rf-body">
+-      {header}
++      {identity(
++        mode.loggedIn ? (
++          <span className="rf-status-chip is-open">NOT SUBMITTED</span>
++        ) : undefined
++      )}
+       {staleNotice}
++      {heading('DAILY CHALLENGE')}
+       <ChallengeCard
+         challenge={mode.challenge}
+         l={mode.l}
+         u={mode.u}
+         disabled={mode.phase === 'submitting'}
+         onChange={onDialChange}
+-        dateStamp={mode.stamp ?? undefined}
+       />
+       {mode.phase === 'failed' && mode.message ? (
+         <p
+@@ -357,16 +394,32 @@ export const App = () => {
+         ) : armed ? (
+           '▸▸ Tap again to confirm'
+         ) : mode.phase === 'ready' ? (
+-          'Hold to lock'
++          'HOLD TO LOCK IN'
+         ) : (
+           'Lock estimate'
+         )}
+       </button>
++      <p className="rf-privacy-note">Answer stays hidden until reveal</p>
+       {!mode.loggedIn ? (
+         <p className="rf-hint" style={{ textAlign: 'center' }}>
+           Sign in to Reddit to lock an estimate and record your result.
+         </p>
+       ) : null}
++      <BottomNav
++        active="challenge"
++        hasResult={false}
++        onLeaderboard={() => setLbOpen(true)}
++        onExitOverlay={() => setLbOpen(false)}
++        onResult={() => setLbOpen(false)}
++      />
++      {lbOpen ? (
++        <Leaderboard
++          viewerName={mode.viewerName}
++          loggedIn={mode.loggedIn}
++          hasResult={mode.result !== null}
++          onClose={() => setLbOpen(false)}
++        />
++      ) : null}
+       </div>
+     </div>
+   );
+diff --git a/src/client/index.css b/src/client/index.css
+index 937034b..bd86680 100644
+--- a/src/client/index.css
++++ b/src/client/index.css
+@@ -8,37 +8,41 @@
+    ============================================================ */
+ 
+ :root {
+-  /* Surfaces */
+-  --rf-bg: #101413;
+-  --rf-deep: #0b0f0e;
+-  --rf-card: #181c1b;
+-  --rf-elev: #1c201f;
+-  --rf-high: #272b2a;
+-  --rf-bright: #363a39;
+-
+-  /* Text */
+-  --rf-text: #e0e3e1;
+-  --rf-text-2: #c2c8c4;
+-  --rf-text-3: rgba(194, 200, 196, 0.62);
+-  --rf-faint: rgba(194, 200, 196, 0.4);
+-
+-  /* Accents */
+-  --rf-mineral: #1a3029;
+-  --rf-mineral-hi: #24403a;
+-  --rf-brass: #c59b27;
+-  --rf-brass-hi: #eec14b;
+-  --rf-brass-lo: #8f7117;
+-  --rf-good: #4edea3;
+-  --rf-good-dim: rgba(78, 222, 163, 0.14);
+-  --rf-bad: #ffb4ab;
+-  --rf-bad-dim: rgba(255, 180, 171, 0.12);
++  /* Surfaces — Phase D warm espresso scale (reference PDFs; the beige in the
++     PDFs is the presentation canvas, the app uses the dark phone treatment) */
++  --rf-bg: #171411;
++  --rf-deep: #110e0b;
++  --rf-card: #241d17;
++  --rf-elev: #2a211a;
++  --rf-high: #33271f;
++  --rf-bright: #3e2f24;
++
++  /* Text — warm ivory + muted warm grey */
++  --rf-text: #f3ede3;
++  --rf-text-2: #c6bbad;
++  --rf-text-3: rgba(198, 187, 173, 0.64);
++  --rf-faint: rgba(198, 187, 173, 0.4);
++
++  /* Accents — warm orange/amber primary, champagne gold + teal/blue secondary */
++  --rf-mineral: #2c231b;
++  --rf-mineral-hi: #382c21;
++  --rf-brass: #f59e0b;
++  --rf-brass-hi: #ffb640;
++  --rf-brass-lo: #c97e0a;
++  --rf-gold: #e9c46a;
++  --rf-good: #2dd4bf;
++  --rf-good-dim: rgba(45, 212, 191, 0.13);
++  --rf-blue: #5b8def;
++  --rf-blue-dim: rgba(91, 141, 239, 0.15);
++  --rf-bad: #f26d5b;
++  --rf-bad-dim: rgba(242, 109, 91, 0.12);
+ 
+   /* Lines + effects */
+-  --rf-line: rgba(224, 227, 225, 0.09);
+-  --rf-line-2: rgba(224, 227, 225, 0.16);
+-  --rf-brass-line: rgba(197, 155, 39, 0.32);
+-  --rf-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 14px rgba(0, 0, 0, 0.32);
+-  --rf-shadow-2: 0 2px 4px rgba(0, 0, 0, 0.45), 0 10px 30px rgba(0, 0, 0, 0.42);
++  --rf-line: rgba(243, 237, 227, 0.08);
++  --rf-line-2: rgba(243, 237, 227, 0.16);
++  --rf-brass-line: rgba(245, 158, 11, 0.34);
++  --rf-shadow-1: 0 1px 2px rgba(8, 5, 2, 0.45), 0 4px 14px rgba(8, 5, 2, 0.36);
++  --rf-shadow-2: 0 2px 4px rgba(8, 5, 2, 0.5), 0 10px 30px rgba(8, 5, 2, 0.46);
+ 
+   /* Type */
+   --rf-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
+@@ -61,14 +65,14 @@
+   --rf-verm: var(--rf-bad);
+   --rf-verm-soft: var(--rf-bad-dim);
+   --rf-porc: var(--rf-card);
+-  --rf-porc-mark: rgba(224, 227, 225, 0.4);
+-  --rf-porc-line: rgba(224, 227, 225, 0.09);
+-  --rf-drum: #0e1211;
+-  --rf-drum-hi: #1a1f1d;
+-  --rf-drum-lo: #0b0f0e;
++  --rf-porc-mark: rgba(243, 237, 227, 0.4);
++  --rf-porc-line: rgba(243, 237, 227, 0.08);
++  --rf-drum: #14110e;
++  --rf-drum-hi: #201a15;
++  --rf-drum-lo: #0e0c0a;
+   --rf-brass-dark: var(--rf-brass);
+-  --rf-brass-line: rgba(197, 155, 39, 0.32);
+-  --rf-brass-grad: linear-gradient(180deg, #d9ae3f, var(--rf-brass) 55%, var(--rf-brass-lo));
++  --rf-brass-line: rgba(245, 158, 11, 0.34);
++  --rf-brass-grad: linear-gradient(180deg, #ffb53e, var(--rf-brass) 55%, #d97e06);
+   --rf-enamel: var(--rf-bg);
+ }
+ 
+@@ -138,7 +142,7 @@ body {
+   background: transparent;
+ }
+ .rf-app::-webkit-scrollbar-thumb {
+-  background: rgba(197, 155, 39, 0.45);
++  background: rgba(245, 158, 11, 0.5);
+   background-clip: padding-box;
+   border: 3px solid transparent;
+   border-radius: 999px;
+@@ -240,7 +244,7 @@ body {
+ 
+ /* Primary — brass */
+ .rf-btn {
+-  background: linear-gradient(180deg, #d9ae3f, var(--rf-brass) 55%, var(--rf-brass-lo));
++  background: var(--rf-brass-grad);
+   border-color: rgba(0, 0, 0, 0.4);
+   color: #221a04;
+   box-shadow:
+@@ -286,7 +290,7 @@ body {
+ }
+ .rf-btn-ghost:hover:not(:disabled) {
+   color: var(--rf-text);
+-  border-color: rgba(224, 227, 225, 0.28);
++  border-color: rgba(243, 237, 227, 0.28);
+ }
+ .rf-btn-ghost:active:not(:disabled) {
+   transform: translateY(1px);
+@@ -542,171 +546,765 @@ body {
+ }
+ .rf-modal-close:hover {
+   color: var(--rf-text);
+-  border-color: rgba(224, 227, 225, 0.3);
++  border-color: rgba(243, 237, 227, 0.3);
+ }
+ .rf-modal-close:focus-visible {
+   outline: 2px solid var(--rf-brass-hi);
+   outline-offset: 2px;
+ }
+ 
+-/* ============ COMMUNITY STANDINGS (Phase C modal) ============ */
+-/* Alpine language only: graphite panel, brass rank medals, mineral-green
+-   wins, warm-ivory names; negative scores carry the app's miss colour. */
++/* ============ PHASE D — shared identity, headings, stage bar ============ */
+ 
+-.rf-rv-actions {
++/* Compact player identity header (reference: avatar + greeting + chip) */
++.rf-id {
+   display: flex;
+-  justify-content: center;
+   align-items: center;
+-  flex-wrap: wrap;
+   gap: 10px;
+-  margin: 4px 0 6px;
++  min-width: 0;
++  padding: 2px 0 10px;
+ }
+-
+-.rf-lb {
+-  max-width: 420px;
++.rf-id-avatar {
++  flex: 0 0 auto;
++  width: 38px;
++  height: 38px;
++  border-radius: 999px;
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  font-family: var(--rf-mono);
++  font-size: 13px;
++  font-weight: 700;
++  letter-spacing: 0.04em;
++  color: var(--rf-brass);
++  border: 2px solid var(--rf-brass);
++  background: var(--rf-card);
++}
++.rf-id-avatar.is-generic {
++  color: var(--rf-text-3);
++  border-color: var(--rf-line-2);
++}
++.rf-id-hello {
++  min-width: 0;
++  font-size: 13px;
++  color: var(--rf-text-2);
++  white-space: nowrap;
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
++.rf-id-hello b {
++  color: var(--rf-text);
++  font-weight: 600;
++}
++.rf-id-chip-slot {
++  margin-left: auto;
++  flex: 0 0 auto;
++}
++/* Inside the leaderboard panel the absolute close button occupies the
++   header's right corner — keep the chip clear of it. */
++.rf-lb .rf-id {
++  padding-right: 40px;
+ }
+ 
+-.rf-lb-day {
+-  margin: 0 0 10px;
++/* Status + participants chips */
++.rf-status-chip {
++  display: inline-flex;
++  align-items: center;
++  height: 26px;
++  padding: 0 10px;
++  border-radius: 6px;
+   font-family: var(--rf-mono);
+-  font-size: 11px;
+-  letter-spacing: 0.14em;
++  font-size: 10px;
++  font-weight: 700;
++  letter-spacing: 0.12em;
++  border: 1px solid var(--rf-line-2);
+   color: var(--rf-text-3);
++  background: var(--rf-high);
+ }
+-.rf-lb-day b {
+-  color: var(--rf-brass-hi);
+-  font-weight: 600;
++.rf-status-chip.is-caught {
++  color: var(--rf-good);
++  border-color: rgba(45, 212, 191, 0.4);
++  background: var(--rf-good-dim);
++}
++.rf-status-chip.is-missed {
++  color: var(--rf-bad);
++  border-color: rgba(242, 109, 91, 0.4);
++  background: var(--rf-bad-dim);
++}
++.rf-status-chip.is-open {
++  color: var(--rf-text-2);
++}
++.rf-players-chip {
++  display: inline-flex;
++  align-items: baseline;
++  gap: 5px;
++  height: 30px;
++  padding: 0 10px;
++  border-radius: 6px;
++  align-items: center;
++  font-family: var(--rf-mono);
++  font-size: 11px;
++  color: var(--rf-text-2);
++  border: 1px solid var(--rf-line-2);
++  background: var(--rf-high);
++  white-space: nowrap;
++}
++.rf-players-chip b {
++  color: var(--rf-brass);
++  font-weight: 700;
+ }
+ 
+-.rf-lb-state {
++/* Screen heading block — big stage title + UTC date with orange rule */
++.rf-screen-title {
++  margin: 2px 0 6px;
++  font-family: var(--rf-sans);
++  font-size: clamp(24px, 6.4vw, 30px);
++  font-weight: 800;
++  letter-spacing: 0.01em;
++  line-height: 1.1;
++  color: var(--rf-text);
++}
++.rf-screen-date {
++  position: relative;
++  margin: 0 0 14px;
++  padding-bottom: 9px;
++  font-size: 12.5px;
++  color: var(--rf-text-2);
++  border-bottom: 1px solid var(--rf-line);
++}
++.rf-screen-rule {
++  position: absolute;
++  left: 0;
++  bottom: -1px;
++  width: 88px;
++  height: 2px;
++  background: var(--rf-brass);
++  border-radius: 999px;
++}
++
++/* Stage bar (crosshair / shield / star) */
++.rf-nav {
++  position: sticky;
++  bottom: 0;
++  z-index: 5;
+   display: flex;
++  justify-content: space-around;
++  align-items: center;
++  gap: 8px;
++  margin-top: auto;
++  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
++  background: linear-gradient(180deg, rgba(23, 20, 17, 0), var(--rf-bg) 62%);
++}
++.rf-nav-btn {
++  position: relative;
++  width: 56px;
++  height: 48px;
++  display: inline-flex;
+   flex-direction: column;
+   align-items: center;
+   justify-content: center;
+-  gap: 10px;
+-  min-height: 140px;
+-  text-align: center;
++  gap: 3px;
++  border: 0;
++  background: transparent;
++  color: var(--rf-text-3);
++  cursor: pointer;
++  border-radius: 10px;
++  transition: color var(--rf-speed) ease;
++  -webkit-tap-highlight-color: transparent;
++}
++button.rf-nav-btn:hover:not(:disabled),
++.rf-nav-btn:focus-visible {
+   color: var(--rf-text-2);
+-  font-size: 14px;
+ }
+-.rf-lb-state p {
++button.rf-nav-btn:focus-visible {
++  outline: 2px solid var(--rf-brass-hi);
++  outline-offset: 2px;
++}
++.rf-nav-btn.is-active {
++  color: var(--rf-brass);
++}
++.rf-nav-btn.is-disabled {
++  opacity: 0.4;
++  cursor: default;
++}
++.rf-nav-dot {
++  width: 4px;
++  height: 4px;
++  border-radius: 999px;
++  background: var(--rf-brass);
++}
++
++.rf-visually-hidden {
++  position: absolute;
++  width: 1px;
++  height: 1px;
++  margin: -1px;
++  overflow: hidden;
++  clip: rect(0 0 0 0);
++  white-space: nowrap;
++}
++
++/* ============ PHASE D — challenge screen ============ */
++
++/* Question card */
++.rf-qcard {
++  background: var(--rf-card);
++  border: 1px solid var(--rf-line);
++  border-radius: 12px;
++  padding: 12px 14px 13px;
++}
++.rf-qcard-kick {
++  margin: 0 0 6px;
++  font-family: var(--rf-mono);
++  font-size: 10px;
++  font-weight: 700;
++  letter-spacing: 0.16em;
++  color: var(--rf-gold);
++}
++.rf-qcard .rf-q {
+   margin: 0;
+ }
+-.rf-lb-err {
+-  color: var(--rf-bad);
++.rf-qcard-scale {
++  margin: 8px 0 0;
++  font-family: var(--rf-mono);
++  font-size: 10.5px;
++  letter-spacing: 0.06em;
++  color: var(--rf-text-3);
++}
++
++/* Measurement panel — the visual centre of the screen */
++.rf-panel {
++  display: flex;
++  flex-direction: column;
++  gap: 4px;
++  background: var(--rf-card);
++  border: 1px solid var(--rf-line-2);
++  border-radius: 12px;
++  padding: 16px 12px 12px;
++  box-shadow: var(--rf-shadow-1);
++}
++
++/* Interval width chip (teal outline per reference) */
++.rf-width-chip {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  margin: 8px 2px 2px;
++  padding: 8px 12px;
++  border: 1px solid rgba(45, 212, 191, 0.4);
++  border-radius: 9px;
++  background: var(--rf-good-dim);
++  font-family: var(--rf-mono);
++  font-size: 10.5px;
++  font-weight: 700;
++  letter-spacing: 0.14em;
++  color: var(--rf-good);
++}
++.rf-width-chip b {
+   font-size: 13px;
++  letter-spacing: 0.02em;
+ }
+-.rf-lb-sub {
++
++/* "Answer stays hidden" caption under the hold control */
++.rf-privacy-note {
++  margin: 8px 0 0;
++  text-align: center;
++  font-size: 12px;
+   color: var(--rf-text-3);
+-  font-size: 13px;
+ }
+-.rf-lb-pulse {
+-  width: 10px;
+-  height: 10px;
+-  border-radius: 999px;
+-  background: var(--rf-brass);
+-  animation: rf-lb-pulse 1.1s ease-in-out infinite;
++
++/* ============ PHASE D — result stage ============ */
++
++/* Prominent score box */
++.rf-scorebox {
++  text-align: center;
++  padding: 10px 0 2px;
+ }
+-@keyframes rf-lb-pulse {
+-  0%,
+-  100% {
+-    opacity: 0.35;
+-    transform: scale(0.8);
+-  }
+-  50% {
++.rf-scorebox-label {
++  margin: 0 0 2px;
++  font-family: var(--rf-mono);
++  font-size: 10.5px;
++  font-weight: 700;
++  letter-spacing: 0.2em;
++  color: var(--rf-text-3);
++}
++.rf-scorebox-num {
++  margin: 0;
++  font-family: var(--rf-mono);
++  font-size: clamp(52px, 15vw, 74px);
++  font-weight: 700;
++  line-height: 1.02;
++  letter-spacing: -0.01em;
++  color: var(--rf-brass);
++  font-variant-numeric: tabular-nums;
++  text-shadow: 0 2px 18px rgba(245, 158, 11, 0.22);
++}
++.rf-scorebox-num.is-negative {
++  color: var(--rf-bad);
++  text-shadow: 0 2px 18px rgba(242, 109, 91, 0.2);
++}
++.rf-scorebox-sub {
++  margin: 6px 0 0;
++  font-family: var(--rf-mono);
++  font-size: 11px;
++  letter-spacing: 0.06em;
++  color: var(--rf-text-3);
++}
++.rf-result .rf-flag {
++  margin: 4px 0 0;
++  font-size: 12px;
++  color: var(--rf-bad);
++}
++
++/* Interval comparison — strip entrance (one-shot, reduced-motion safe) */
++.rf-compare {
++  position: relative;
++  background: var(--rf-card);
++  border: 1px solid var(--rf-line);
++  border-radius: 12px;
++  padding: 46px 14px 12px;
++  margin: 4px 0 0;
++}
++/* The drum's .rf-rail is absolutely positioned by base — the result strip
++   re-scopes it into the card (same overrides the old stripzone carried). */
++.rf-compare .rf-rail {
++  position: relative;
++  top: auto;
++  bottom: auto;
++  left: 0;
++  right: 0;
++  inset: auto;
++  height: 56px;
++  margin: 0;
++}
++.rf-compare .rf-ruler {
++  margin-top: 8px;
++}
++.rf-result .rf-truth {
++  top: 4px;
++  transform: translate(-50%, -14px);
++  opacity: 0.35;
++  transition: transform 480ms cubic-bezier(0.2, 0.7, 0.2, 1), opacity 480ms ease;
++}
++.rf-result.is-ready .rf-truth {
++  transform: translate(-50%, 0);
++  opacity: 1;
++}
++@media (prefers-reduced-motion: reduce) {
++  .rf-result .rf-truth {
++    transform: translate(-50%, 0);
+     opacity: 1;
+-    transform: scale(1.15);
++    transition: none;
+   }
+ }
+-@media (prefers-reduced-motion: reduce) {
+-  .rf-lb-pulse {
+-    animation: none;
+-    opacity: 0.8;
++
++/* LOWER / ANSWER / UPPER columns */
++.rf-anscols {
++  display: grid;
++  grid-template-columns: 1fr auto 1fr;
++  align-items: baseline;
++  gap: 8px;
++  margin: 12px 2px 0;
++  text-align: center;
++}
++.rf-anscol dt {
++  font-family: var(--rf-mono);
++  font-size: 9.5px;
++  font-weight: 700;
++  letter-spacing: 0.16em;
++  color: var(--rf-text-3);
++}
++.rf-anscol dd {
++  margin: 3px 0 0;
++  font-family: var(--rf-mono);
++  font-size: 19px;
++  font-weight: 700;
++  color: var(--rf-brass);
++  font-variant-numeric: tabular-nums;
++  white-space: nowrap;
++}
++.rf-anscol.is-answer dt {
++  color: var(--rf-good);
++}
++.rf-anscol.is-answer dd {
++  color: var(--rf-good);
++  font-size: 21px;
++}
++
++/* Caught / missed verdict line + daily stat */
++.rf-caught-line {
++  margin: 12px 2px 0;
++  text-align: center;
++  font-size: 13.5px;
++  color: var(--rf-text-2);
++}
++.rf-caught-line b {
++  color: var(--rf-text);
++}
++.rf-caught-line.is-caught {
++  color: var(--rf-good);
++}
++.rf-caught-line.is-caught b {
++  color: var(--rf-good);
++}
++.rf-caught-line.is-missed {
++  color: var(--rf-bad);
++}
++.rf-caught-line.is-missed b {
++  color: var(--rf-bad);
++}
++.rf-explain {
++  text-align: center;
++  margin: 12px 0 0;
++}
++.rf-result .rf-countdown {
++  margin: 10px 0 0;
++}
++
++/* Actions row */
++.rf-rv-actions {
++  display: flex;
++  justify-content: center;
++  align-items: center;
++  flex-wrap: wrap;
++  gap: 10px;
++  margin: 12px 0 6px;
++}
++.rf-lb-open {
++  gap: 8px;
++}
++
++/* ============ PHASE D — community standings (reference: Main.pdf) ============ */
++
++/* Full-height panel on mobile, centred card on desktop */
++.rf-lb-wrap {
++  padding: 0;
++}
++.rf-lb-wrap .rf-lb {
++  position: relative;
++  width: 100%;
++  height: 100dvh;
++  max-height: none;
++  max-width: none;
++  border: 0;
++  border-radius: 0;
++  display: flex;
++  flex-direction: column;
++  overflow-y: auto;
++  padding: 14px 16px 0;
++}
++.rf-lb-close {
++  position: absolute;
++  top: 12px;
++  right: 12px;
++}
++@media (min-width: 768px) {
++  .rf-lb-wrap {
++    padding: 16px;
++  }
++  .rf-lb-wrap .rf-lb {
++    width: 100%;
++    height: auto;
++    max-height: min(86vh, 720px);
++    max-width: 460px;
++    border: 1px solid var(--rf-line-2);
++    border-radius: 14px;
++    padding: 18px 18px 0;
+   }
+ }
+ 
+-.rf-lb-rows {
++/* MY POSITION action */
++.rf-lb-mypos {
++  display: block;
++  width: 100%;
++  margin: 10px 0 12px;
++  padding: 11px 12px;
++  border-radius: 10px;
++  border: 1px solid var(--rf-line-2);
++  background: var(--rf-high);
++  color: var(--rf-brass);
++  font-family: var(--rf-sans);
++  font-size: 14px;
++  font-weight: 700;
++  cursor: pointer;
++  transition: background-color var(--rf-speed) ease;
++}
++.rf-lb-mypos:hover:not(:disabled) {
++  background: var(--rf-bright);
++}
++.rf-lb-mypos:focus-visible {
++  outline: 2px solid var(--rf-brass-hi);
++  outline-offset: 2px;
++}
++.rf-lb-mypos:disabled {
++  opacity: 0.45;
++  cursor: default;
++}
++
++/* Podium — compact three-column, crown on 1st, teal 2nd, blue 3rd */
++.rf-podium {
++  display: grid;
++  grid-template-columns: 1fr 1.15fr 1fr;
++  align-items: end;
++  gap: 6px;
++  margin: 0 0 12px;
++}
++.rf-pod {
++  position: relative;
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  gap: 4px;
++  padding: 4px 2px 6px;
++  min-width: 0;
++}
++.rf-pod.is-first {
++  order: 2;
++}
++.rf-pod.is-second {
++  order: 1;
++}
++.rf-pod.is-third {
++  order: 3;
++}
++.rf-pod-crown {
++  position: absolute;
++  top: -16px;
++  color: var(--rf-brass);
++}
++.rf-pod-badge {
++  position: absolute;
++  top: -7px;
++  left: 50%;
++  transform: translateX(-50%);
++  z-index: 1;
++  min-width: 20px;
++  height: 20px;
++  padding: 0 4px;
++  border-radius: 999px;
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  font-family: var(--rf-mono);
++  font-size: 10.5px;
++  font-weight: 700;
++  background: var(--rf-elev);
++  border: 1px solid var(--rf-line-2);
++  color: var(--rf-text-2);
++}
++.rf-pod.is-second .rf-pod-badge {
++  color: var(--rf-good);
++  border-color: rgba(45, 212, 191, 0.5);
++}
++.rf-pod.is-third .rf-pod-badge {
++  color: var(--rf-blue);
++  border-color: rgba(91, 141, 239, 0.5);
++}
++.rf-pod-avatar {
++  width: 52px;
++  height: 52px;
++  border-radius: 999px;
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  font-family: var(--rf-mono);
++  font-size: 15px;
++  font-weight: 700;
++  color: var(--rf-brass);
++  border: 2.5px solid var(--rf-brass);
++  background: var(--rf-card);
++}
++.rf-pod.is-first .rf-pod-avatar {
++  width: 62px;
++  height: 62px;
++  box-shadow: 0 0 22px rgba(245, 158, 11, 0.28);
++}
++.rf-pod.is-second .rf-pod-avatar {
++  color: var(--rf-good);
++  border-color: var(--rf-good);
++}
++.rf-pod.is-third .rf-pod-avatar {
++  color: var(--rf-blue);
++  border-color: var(--rf-blue);
++}
++.rf-pod-avatar.is-generic {
++  color: var(--rf-text-3);
++  border-color: var(--rf-line-2);
++}
++.rf-pod-name {
++  max-width: 100%;
++  font-family: var(--rf-mono);
++  font-size: 11.5px;
++  color: var(--rf-text);
++  white-space: nowrap;
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
++.rf-pod-score {
++  font-family: var(--rf-mono);
++  font-size: 11.5px;
++  color: var(--rf-text-3);
++  font-variant-numeric: tabular-nums;
++}
++.rf-pod.is-first .rf-pod-score {
++  color: var(--rf-brass);
++}
++
++/* Ranked rows — internally scrollable, efficient, YOU highlighted */
++.rf-lb-list {
+   list-style: none;
+   margin: 0;
+   padding: 0;
+   display: flex;
+   flex-direction: column;
+-  gap: 4px;
++  gap: 3px;
++  flex: 1 1 auto;
++  min-height: 120px;
++  max-height: 340px;
++  overflow-y: auto;
++  overscroll-behavior: contain;
++  scrollbar-width: thin;
++  scrollbar-color: rgba(245, 158, 11, 0.5) transparent;
++}
++.rf-lb-list::-webkit-scrollbar {
++  width: 8px;
++}
++.rf-lb-list::-webkit-scrollbar-track {
++  background: transparent;
++}
++.rf-lb-list::-webkit-scrollbar-thumb {
++  background: rgba(245, 158, 11, 0.5);
++  background-clip: padding-box;
++  border: 2px solid transparent;
++  border-radius: 999px;
+ }
+ 
+ .rf-lb-row {
+   display: grid;
+-  grid-template-columns: 30px minmax(0, 1fr) auto;
++  grid-template-columns: 26px 28px minmax(0, 1fr) auto;
+   align-items: center;
+-  gap: 10px;
++  gap: 9px;
+   padding: 7px 10px;
+-  border-radius: 8px;
++  border-radius: 9px;
+   border: 1px solid transparent;
++  border-left: 3px solid transparent;
+   min-width: 0;
+ }
+ .rf-lb-row.is-viewer {
+-  background: rgba(197, 155, 39, 0.1);
+-  border-color: var(--rf-brass-line);
++  background: rgba(245, 158, 11, 0.12);
++  border-color: rgba(245, 158, 11, 0.28);
++  border-left-color: var(--rf-brass);
++}
++.rf-lb-row.is-pulsing,
++.rf-podium.is-pulsing .rf-pod.is-viewer {
++  animation: rf-lb-pulse-row 1.2s ease;
++}
++@keyframes rf-lb-pulse-row {
++  0%,
++  100% {
++    background: rgba(245, 158, 11, 0.12);
++  }
++  40% {
++    background: rgba(245, 158, 11, 0.3);
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  .rf-lb-row.is-pulsing,
++  .rf-podium.is-pulsing .rf-pod.is-viewer {
++    animation: none;
++  }
+ }
+ 
+ .rf-lb-rank {
+-  width: 26px;
+-  height: 26px;
++  min-width: 26px;
++  height: 22px;
+   display: inline-flex;
+   align-items: center;
+   justify-content: center;
+-  border-radius: 999px;
+   font-family: var(--rf-mono);
+   font-size: 12px;
+-  font-weight: 600;
++  font-weight: 700;
+   color: var(--rf-text-3);
+-  border: 1px solid var(--rf-line);
++  font-variant-numeric: tabular-nums;
+ }
+-/* Restrained podium: 1st brass-filled, 2nd brass outline, 3rd quiet outline. */
+ .rf-lb-row.rf-lb-medal-1 .rf-lb-rank {
+-  background: linear-gradient(180deg, #d9ae3f, var(--rf-brass) 55%, var(--rf-brass-lo));
+-  border-color: rgba(0, 0, 0, 0.4);
+-  color: #221a04;
++  color: var(--rf-brass);
+ }
+ .rf-lb-row.rf-lb-medal-2 .rf-lb-rank {
+-  border-color: var(--rf-brass-line);
+-  color: var(--rf-brass-hi);
++  color: var(--rf-good);
+ }
+ .rf-lb-row.rf-lb-medal-3 .rf-lb-rank {
+-  border-color: var(--rf-line-2);
++  color: var(--rf-blue);
++}
++
++.rf-lb-avatar {
++  width: 28px;
++  height: 28px;
++  border-radius: 999px;
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  font-family: var(--rf-mono);
++  font-size: 10px;
++  font-weight: 700;
+   color: var(--rf-text-2);
++  border: 1.5px solid var(--rf-line-2);
++  background: var(--rf-high);
++}
++.rf-lb-row.rf-lb-medal-1 .rf-lb-avatar {
++  color: var(--rf-brass);
++  border-color: var(--rf-brass);
++}
++.rf-lb-row.rf-lb-medal-2 .rf-lb-avatar {
++  color: var(--rf-good);
++  border-color: var(--rf-good);
++}
++.rf-lb-row.rf-lb-medal-3 .rf-lb-avatar {
++  color: var(--rf-blue);
++  border-color: var(--rf-blue);
++}
++.rf-lb-avatar.is-generic {
++  color: var(--rf-text-3);
+ }
+ 
+ .rf-lb-name {
++  min-width: 0;
++  display: flex;
++  flex-direction: column;
++  gap: 1px;
++}
++.rf-lb-nametext {
+   font-family: var(--rf-mono);
+-  font-size: 13px;
++  font-size: 12.5px;
+   color: var(--rf-text);
+   white-space: nowrap;
+   overflow: hidden;
+   text-overflow: ellipsis;
+-  min-width: 0;
+   display: inline-flex;
+   align-items: center;
+   gap: 6px;
+ }
+-.rf-lb-row.is-viewer .rf-lb-name {
++.rf-lb-row.is-viewer .rf-lb-nametext {
+   color: var(--rf-brass-hi);
+ }
++.rf-lb-subline {
++  font-size: 10px;
++  color: var(--rf-faint);
++}
+ .rf-lb-you {
+   flex: 0 0 auto;
+   font-size: 9px;
+   font-weight: 700;
+   letter-spacing: 0.12em;
+-  color: var(--rf-brass-hi);
+-  border: 1px solid var(--rf-brass-line);
++  color: #221a04;
++  background: var(--rf-brass);
+   border-radius: 4px;
+   padding: 1px 5px;
+ }
+ 
+ .rf-lb-score {
+   font-family: var(--rf-mono);
+-  font-size: 13px;
+-  font-weight: 600;
++  font-size: 13.5px;
++  font-weight: 700;
+   color: var(--rf-text);
+   font-variant-numeric: tabular-nums;
+ }
+@@ -719,18 +1317,111 @@ body {
+ .rf-lb-row.is-viewer .rf-lb-score.is-negative {
+   color: var(--rf-bad);
+ }
+-
+-.rf-lb-gap {
+-  display: flex;
+-  justify-content: center;
+-  gap: 6px;
+-  padding: 4px 0;
++
++/* Outside-top-10: dotted separation + pinned viewer row (never overlapping) */
++.rf-lb-gap {
++  display: flex;
++  justify-content: center;
++  gap: 6px;
++  padding: 5px 0;
++  border-top: 1px dashed var(--rf-line-2);
++}
++.rf-lb-gap span {
++  width: 4px;
++  height: 4px;
++  border-radius: 999px;
++  background: var(--rf-faint);
++  margin-top: 2px;
++}
++.rf-lb-pinned .rf-lb-row {
++  border-color: rgba(245, 158, 11, 0.28);
++  border-left-color: var(--rf-brass);
++  background: rgba(245, 158, 11, 0.12);
++}
++
++/* Loading skeleton (Stage3-States reference) */
++.rf-lb-skeleton {
++  display: flex;
++  flex-direction: column;
++  gap: 10px;
++  padding: 6px 0 10px;
++}
++.rf-lb-sk-row {
++  display: grid;
++  grid-template-columns: 20px 28px minmax(0, 1fr) 44px;
++  gap: 9px;
++  align-items: center;
++  padding: 7px 10px;
++}
++.rf-lb-skeleton span {
++  border-radius: 999px;
++  background: var(--rf-high);
++  animation: rf-lb-sk 1.2s ease-in-out infinite;
++}
++.rf-lb-sk-rank {
++  height: 14px;
++}
++.rf-lb-sk-avatar {
++  width: 28px;
++  height: 28px;
++}
++.rf-lb-sk-name {
++  height: 16px;
++  border-radius: 6px;
++}
++.rf-lb-sk-score {
++  height: 14px;
++}
++.rf-lb-sk-row:nth-child(2n) span {
++  animation-delay: 150ms;
++}
++.rf-lb-sk-row:nth-child(3n) span {
++  animation-delay: 300ms;
++}
++@keyframes rf-lb-sk {
++  0%,
++  100% {
++    opacity: 0.45;
++  }
++  50% {
++    opacity: 1;
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  .rf-lb-skeleton span {
++    animation: none;
++    opacity: 0.6;
++  }
++}
++
++/* Empty / error states (Stage3-States reference) */
++.rf-lb-state {
++  flex: 1 1 auto;
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  justify-content: center;
++  gap: 8px;
++  min-height: 220px;
++  text-align: center;
++  padding: 20px 8px;
++}
++.rf-lb-state p {
++  margin: 0;
++}
++.rf-lb-err-title {
++  font-family: var(--rf-sans);
++  font-size: 19px;
++  font-weight: 700;
++  color: var(--rf-text);
++}
++.rf-lb-sub {
++  color: var(--rf-text-3);
++  font-size: 13px;
+ }
+-.rf-lb-gap span {
+-  width: 4px;
+-  height: 4px;
+-  border-radius: 999px;
+-  background: var(--rf-faint);
++.rf-lb-retry {
++  margin-top: 8px;
++  min-width: 200px;
+ }
+ 
+ .rf-lb-total {
+@@ -743,7 +1434,7 @@ body {
+   color: var(--rf-text);
+ }
+ .rf-lb-note {
+-  margin: 6px 0 0;
++  margin: 6px 0 10px;
+   text-align: center;
+   font-size: 11px;
+   line-height: 1.5;
+@@ -808,8 +1499,8 @@ body {
+   border-radius: 999px;
+   overflow: visible;
+   background:
+-    repeating-linear-gradient(90deg, rgba(224, 227, 225, 0.07) 0 1px, transparent 1px 7.2px),
+-    linear-gradient(180deg, #1a1f1d, #0e1211 55%, #0b0f0e);
++    repeating-linear-gradient(90deg, rgba(243, 237, 227, 0.07) 0 1px, transparent 1px 7.2px),
++    linear-gradient(180deg, #221b15, #15110d 55%, #0e0c0a);
+   box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.6);
+ }
+ 
+@@ -859,7 +1550,7 @@ body {
+   margin-left: -12px;
+   border-radius: 50%;
+   border: 2px solid var(--rf-text-2);
+-  background: rgba(224, 227, 225, 0.12);
++  background: rgba(243, 237, 227, 0.12);
+   animation: gt-hand 6.5s ease-in-out infinite;
+   opacity: 0.9;
+ }
+@@ -1123,8 +1814,8 @@ body {
+   border-radius: 999px;
+   overflow: hidden;
+   background:
+-    repeating-linear-gradient(90deg, rgba(224, 227, 225, 0.08) 0 1px, transparent 1px var(--rf-minor, 9px)),
+-    linear-gradient(180deg, #1a1f1d 0%, #0e1211 45%, #0b0f0e 100%);
++    repeating-linear-gradient(90deg, rgba(243, 237, 227, 0.08) 0 1px, transparent 1px var(--rf-minor, 9px)),
++    linear-gradient(180deg, #221b15 0%, #15110d 45%, #0e0c0a 100%);
+   box-shadow:
+     inset 0 2px 6px rgba(0, 0, 0, 0.55),
+     inset 0 -1px 3px rgba(0, 0, 0, 0.4);
+@@ -1135,7 +1826,7 @@ body {
+   top: 0;
+   bottom: 0;
+   width: 1.5px;
+-  background: rgba(224, 227, 225, 0.38);
++  background: rgba(243, 237, 227, 0.38);
+   pointer-events: none;
+ }
+ 
+@@ -1143,7 +1834,7 @@ body {
+   position: absolute;
+   top: 0;
+   bottom: 0;
+-  background: repeating-linear-gradient(135deg, rgba(224, 227, 225, 0.05) 0 4px, transparent 4px 9px);
++  background: repeating-linear-gradient(135deg, rgba(243, 237, 227, 0.05) 0 4px, transparent 4px 9px);
+   pointer-events: none;
+ }
+ 
+@@ -1151,7 +1842,7 @@ body {
+   position: absolute;
+   top: 0;
+   bottom: 0;
+-  background: linear-gradient(180deg, rgba(238, 193, 75, 0.4), rgba(197, 155, 39, 0.32));
++  background: linear-gradient(180deg, rgba(255, 182, 64, 0.45), rgba(245, 158, 11, 0.3));
+   border-top: 1px solid var(--rf-brass-line);
+   border-bottom: 1px solid var(--rf-brass-line);
+   box-shadow: 0 0 14px rgba(238, 193, 75, 0.18);
+@@ -1496,109 +2187,6 @@ body {
+ 
+ /* ============ REVEAL — verification ============ */
+ 
+-.rf-rv-head {
+-  position: relative;
+-  margin: 18px 0 0;
+-  padding-right: 132px;
+-  min-height: 78px;
+-}
+-
+-.rf-verdict-chip {
+-  display: inline-flex;
+-  align-items: center;
+-  gap: 6px;
+-  padding: 4px 10px;
+-  border-radius: 999px;
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
+-  font-weight: 700;
+-  letter-spacing: 0.18em;
+-  text-transform: uppercase;
+-}
+-.rf-result[data-caught='true'] .rf-verdict-chip {
+-  background: var(--rf-good-dim);
+-  color: var(--rf-good);
+-  border: 1px solid rgba(78, 222, 163, 0.3);
+-}
+-.rf-result[data-caught='false'] .rf-verdict-chip {
+-  background: var(--rf-bad-dim);
+-  color: var(--rf-bad);
+-  border: 1px solid rgba(255, 180, 171, 0.3);
+-}
+-
+-.rf-verdict-line {
+-  font-family: var(--rf-serif);
+-  font-style: italic;
+-  font-size: 14.5px;
+-  line-height: 1.5;
+-  color: var(--rf-text-2);
+-  margin: 10px 0 0;
+-}
+-.rf-verdict-line b {
+-  color: var(--rf-text);
+-  font-style: normal;
+-}
+-
+-.rf-restored {
+-  display: inline-block;
+-  margin-top: 8px;
+-  font-family: var(--rf-mono);
+-  font-size: 9.5px;
+-  font-weight: 600;
+-  letter-spacing: 0.16em;
+-  color: var(--rf-text-3);
+-  border: 1px solid var(--rf-line-2);
+-  border-radius: 4px;
+-  padding: 3px 9px;
+-  text-transform: uppercase;
+-}
+-
+-/* Rotated postmark */
+-.rf-postmark {
+-  position: absolute;
+-  top: -6px;
+-  right: 0;
+-  color: var(--rf-brass);
+-  transform: rotate(8deg);
+-  opacity: 0.9;
+-}
+-.rf-result[data-caught='false'] .rf-postmark {
+-  color: var(--rf-bad);
+-}
+-.rf-postmark.play {
+-  animation: rf-stampin 0.5s ease-out both;
+-}
+-@keyframes rf-stampin {
+-  0% {
+-    transform: rotate(8deg) scale(1.7);
+-    opacity: 0;
+-  }
+-  60% {
+-    transform: rotate(8deg) scale(0.95);
+-    opacity: 1;
+-  }
+-  100% {
+-    transform: rotate(8deg) scale(1);
+-    opacity: 1;
+-  }
+-}
+-
+-/* Strip zone replays the drum */
+-.rf-rv-stripzone {
+-  margin: 30px 0 0;
+-  position: relative;
+-}
+-.rf-rv-stripzone .rf-rail {
+-  position: relative;
+-  top: auto;
+-  bottom: auto;
+-  height: 96px;
+-  inset: auto;
+-}
+-.rf-rv-stripzone .rf-ruler {
+-  margin-top: 10px;
+-}
+-
+ /* Truth pin */
+ .rf-truth {
+   position: absolute;
+@@ -1609,35 +2197,6 @@ body {
+   pointer-events: none;
+ }
+ 
+-.rf-ping {
+-  position: absolute;
+-  left: 50%;
+-  top: 17px;
+-  width: 34px;
+-  height: 34px;
+-  margin-left: -17px;
+-  border: 2px solid var(--rf-good);
+-  border-radius: 50%;
+-  opacity: 0;
+-  pointer-events: none;
+-}
+-.rf-truth.play .rf-ping {
+-  animation: rf-ping 1.2s ease-out 2 both;
+-}
+-.rf-truth.play .rf-ping.r2 {
+-  animation-delay: 0.35s;
+-}
+-@keyframes rf-ping {
+-  0% {
+-    transform: scale(0.5);
+-    opacity: 0.85;
+-  }
+-  100% {
+-    transform: scale(2.1);
+-    opacity: 0;
+-  }
+-}
+-
+ .rf-bezel {
+   position: relative;
+   display: block;
+@@ -1664,29 +2223,12 @@ body {
+   background: var(--rf-bad);
+ }
+ 
+-.rf-truth-chip {
+-  display: block;
+-  margin-top: 5px;
+-  white-space: nowrap;
+-  background: var(--rf-high);
+-  border: 1px solid var(--rf-line-2);
+-  border-radius: 4px;
+-  padding: 4px 10px;
+-  font-family: var(--rf-mono);
+-  font-size: 11px;
+-  font-weight: 600;
+-  letter-spacing: 0.06em;
+-  color: var(--rf-text);
+-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4);
+-  font-variant-numeric: tabular-nums;
+-}
+-
+ /* Miss bracket */
+ .rf-gap {
+   position: absolute;
+   top: 30px;
+   height: 40px;
+-  border: 1.5px dashed rgba(255, 180, 171, 0.7);
++  border: 1.5px dashed rgba(242, 109, 91, 0.7);
+   border-radius: 3px;
+   background: var(--rf-bad-dim);
+   pointer-events: none;
+@@ -1696,8 +2238,8 @@ body {
+   left: 50%;
+   bottom: -26px; /* below the bracket — the truth pin owns the space above */
+   transform: translateX(-50%);
+-  background: rgba(255, 180, 171, 0.16);
+-  border: 1px solid rgba(255, 180, 171, 0.4);
++  background: rgba(242, 109, 91, 0.16);
++  border: 1px solid rgba(242, 109, 91, 0.4);
+   color: var(--rf-bad);
+   font-family: var(--rf-mono);
+   font-size: 10px;
+@@ -1708,110 +2250,7 @@ body {
+   white-space: nowrap;
+ }
+ 
+-/* Gauge + score */
+-.rf-gauge-row {
+-  display: flex;
+-  align-items: center;
+-  gap: 18px;
+-  margin: 16px 6px 0;
+-}
+-
+-.rf-gauge {
+-  flex: 0 0 auto;
+-  width: clamp(170px, 40%, 240px);
+-  height: auto;
+-}
+-
+-.rf-g-track {
+-  stroke: rgba(224, 227, 225, 0.14);
+-}
+-.rf-g-ticks {
+-  stroke: rgba(224, 227, 225, 0.22);
+-}
+-.rf-g-label {
+-  fill: var(--rf-text-3);
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
+-}
+-.rf-gneedle line {
+-  stroke: var(--rf-good);
+-}
+-.rf-result[data-caught='false'] .rf-gneedle line {
+-  stroke: var(--rf-bad);
+-}
+-.rf-gneedle circle {
+-  fill: var(--rf-brass);
+-  stroke: rgba(0, 0, 0, 0.5);
+-}
+-
+-.rf-gneedle {
+-  transform: rotate(var(--rf-a, -90deg));
+-  transform-origin: 150px 148px;
+-  transition: transform 1.4s cubic-bezier(0.15, 0.85, 0.25, 1);
+-}
+-
+-.rf-score {
+-  display: flex;
+-  flex-direction: column;
+-  gap: 2px;
+-  min-width: 0;
+-}
+-.rf-score-num {
+-  font-family: var(--rf-mono);
+-  font-size: clamp(38px, 9vw, 50px);
+-  font-weight: 600;
+-  line-height: 1;
+-  font-variant-numeric: tabular-nums;
+-  color: var(--rf-good);
+-}
+-.rf-result[data-caught='false'] .rf-score-num {
+-  color: var(--rf-bad);
+-}
+-.rf-score-lab {
+-  font-family: var(--rf-mono);
+-  font-size: 9.5px;
+-  font-weight: 600;
+-  letter-spacing: 0.22em;
+-  color: var(--rf-text-3);
+-  margin-top: 6px;
+-  text-transform: uppercase;
+-}
+-.rf-wr {
+-  font-family: var(--rf-mono);
+-  font-size: 11.5px;
+-  color: var(--rf-text-3);
+-  margin-top: 3px;
+-  font-variant-numeric: tabular-nums;
+-}
+-.rf-flag {
+-  font-family: var(--rf-serif);
+-  font-style: italic;
+-  font-size: 12.5px;
+-  color: var(--rf-bad);
+-  margin-top: 5px;
+-}
+-
+ /* Answer + source */
+-.rf-answer {
+-  margin: 12px 6px 0;
+-  font-size: 13.5px;
+-  line-height: 1.55;
+-  color: var(--rf-text-2);
+-  text-align: center;
+-}
+-.rf-answer b {
+-  color: var(--rf-text);
+-  font-variant-numeric: tabular-nums;
+-}
+-.rf-truthword.caught {
+-  color: var(--rf-good);
+-  font-weight: 600;
+-}
+-.rf-truthword.missed {
+-  color: var(--rf-bad);
+-  font-weight: 600;
+-}
+-
+ .rf-hint {
+   font-size: 12.5px;
+   line-height: 1.55;
+@@ -1872,9 +2311,6 @@ body {
+ 
+ @media (prefers-reduced-motion: reduce) {
+   .rf-rise,
+-  .rf-postmark.play,
+-  .rf-truth.play,
+-  .rf-truth.play .rf-ping,
+   .rf-spin,
+   .gt-window,
+   .gt-thumb-lo,
+@@ -1886,10 +2322,6 @@ body {
+   .rf-decmark.is-pulse {
+     animation: none !important;
+   }
+-  .rf-postmark.play {
+-    opacity: 1;
+-  }
+-  .rf-gneedle,
+   .rf-btn,
+   .rf-btn-2,
+   .rf-btn-ghost,
+@@ -1923,120 +2355,7 @@ body {
+   }
+ }
+ 
+-/* ============ STAGE 3.7 ROUND 2: reveal choreography ============ */
+-
+-/* Truth pin: positioned by --rf-tl; travel animates drop then slide. */
+-.rf-truth {
+-  left: var(--rf-tl, 40%);
+-  top: -34px;
+-  transform: translateX(-50%);
+-  z-index: 4;
+-  pointer-events: none;
+-}
+-.phase-pulse .rf-truth {
+-  opacity: 0;
+-}
+-.phase-travel .rf-truth {
+-  animation: rf-truth-in 1.05s cubic-bezier(0.3, 0.8, 0.3, 1) both;
+-}
+-@keyframes rf-truth-in {
+-  0% {
+-    left: 50%;
+-    transform: translateX(-50%) translateY(-64px);
+-    opacity: 0;
+-  }
+-  30% {
+-    left: 50%;
+-    transform: translateX(-50%) translateY(0);
+-    opacity: 1;
+-  }
+-  100% {
+-    left: var(--rf-tl, 40%);
+-    transform: translateX(-50%) translateY(0);
+-    opacity: 1;
+-  }
+-}
+-.phase-stamp .rf-truth,
+-.phase-story .rf-truth,
+-.is-skipped .rf-truth {
+-  opacity: 1;
+-}
+-
+-/* Window pulse (phase 1) */
+-.rf-window.is-pulsing {
+-  animation: rf-window-pulse 0.45s ease-in-out 2;
+-}
+-@keyframes rf-window-pulse {
+-  50% {
+-    filter: brightness(1.35);
+-  }
+-}
+-
+-/* Screen shake (caught) and gentle rock (near miss) */
+-.rf-result.rf-shake {
+-  animation: rf-shake 0.35s ease-out 1;
+-}
+-@keyframes rf-shake {
+-  20% { transform: translate(-3px, 1px); }
+-  40% { transform: translate(3px, -1px); }
+-  60% { transform: translate(-2px, 1px); }
+-  80% { transform: translate(2px, -1px); }
+-}
+-.rf-result.rf-rock {
+-  animation: rf-rock 0.4s ease-in-out 1;
+-}
+-@keyframes rf-rock {
+-  25% { transform: rotate(-0.7deg); }
+-  55% { transform: rotate(0.7deg); }
+-  85% { transform: rotate(-0.3deg); }
+-}
+-
+ /* Skip control — always a real button */
+-.rf-rv-skip {
+-  margin-left: 12px;
+-  background: none;
+-  border: 1px solid var(--rf-line-2);
+-  border-radius: 999px;
+-  color: var(--rf-text-2);
+-  font: 600 10px var(--rf-mono);
+-  letter-spacing: 0.12em;
+-  padding: 0 12px;
+-  height: 26px;
+-  cursor: pointer;
+-  vertical-align: middle;
+-  transition: color var(--rf-speed) ease;
+-}
+-.rf-rv-skip:hover {
+-  color: var(--rf-text);
+-}
+-.rf-rv-skip:focus-visible {
+-  outline: 2px solid var(--rf-brass-hi);
+-  outline-offset: 2px;
+-}
+-
+-/* Story fade-in */
+-.rf-story {
+-  opacity: 0;
+-  transition: opacity 0.4s ease;
+-}
+-.rf-story.is-visible {
+-  opacity: 1;
+-}
+-.phase-story .rf-story,
+-.is-skipped .rf-story {
+-  opacity: 1;
+-}
+-
+-.rf-quip {
+-  margin: 10px 6px 0;
+-  text-align: center;
+-  font-family: var(--rf-serif);
+-  font-style: italic;
+-  font-size: 14.5px;
+-  line-height: 1.5;
+-  color: var(--rf-text-2);
+-}
+-
+ .rf-countdown {
+   margin: 8px 6px 0;
+   text-align: center;
+@@ -2064,17 +2383,6 @@ body {
+   font-variant-numeric: tabular-nums;
+ }
+ 
+-/* Tier stamp variants — derived from data attributes (never color-only) */
+-.rf-result[data-caught='true'] .rf-postmark {
+-  color: var(--rf-brass);
+-}
+-.rf-result[data-caught='false'] .rf-postmark {
+-  color: var(--rf-bad);
+-}
+-.rf-result[data-tier='bullseye'] .rf-postmark {
+-  filter: drop-shadow(0 0 1px rgba(238, 193, 75, 0.6));
+-}
+-
+ /* Share button on the story block */
+ .rf-share-btn {
+   width: min(100%, 320px);
+@@ -2145,7 +2453,7 @@ body {
+ }
+ .rf-sheet-close:hover {
+   color: var(--rf-text);
+-  border-color: rgba(224, 227, 225, 0.3);
++  border-color: rgba(243, 237, 227, 0.3);
+ }
+ .rf-sheet-close:focus-visible {
+   outline: 2px solid var(--rf-brass-hi);
+@@ -2221,9 +2529,6 @@ body {
+   .rf-c-val {
+     font-size: 18px;
+   }
+-  .rf-rv-head {
+-    padding-right: 108px;
+-  }
+ }
+ 
+ /* Very narrow: date-only meta — always fits beside the brand */
+diff --git a/src/server/routes/api.ts b/src/server/routes/api.ts
+index cf524cf..c386afa 100644
+--- a/src/server/routes/api.ts
++++ b/src/server/routes/api.ts
+@@ -106,6 +106,23 @@ api.get('/state', async (c) => {
+     }
+   }
+ 
++  // Phase D — the signed-in viewer's own PUBLIC username for the identity
++  // header, via the documented Devvit API (resolves undefined for logged-out
++  // renders). ADDITIVE optional contract field (like `daily` before it): the
++  // client treats absence/null as "unresolved" and renders a generic player
++  // glyph — nothing breaks when the field is missing. Read failure degrades
++  // to null; only the public username is ever exposed, never the user ID.
++  let viewerName: string | null = null;
++  if (loggedIn) {
++    try {
++      const name = await reddit.getCurrentUsername();
++      viewerName = typeof name === 'string' && name.length > 0 ? name : null;
++    } catch (error) {
++      console.warn(`Viewer name read failed for post ${postId}:`, error);
++      viewerName = null;
++    }
++  }
++
+   return c.json<StateResponse>({
+     type: 'state',
+     challenge: toPublic(challenge),
+@@ -116,6 +133,7 @@ api.get('/state', async (c) => {
+     day: challengeDay,
+     today: todayIso,
+     daily,
++    viewerName,
+   });
+ });
+ 
+diff --git a/src/shared/api.ts b/src/shared/api.ts
+index 6428926..a7839aa 100644
+--- a/src/shared/api.ts
++++ b/src/shared/api.ts
+@@ -49,6 +49,13 @@ export type StateResponse = {
+    * percentile is null below the visibility threshold.
+    */
+   daily?: { players: number; percentile: number | null };
++  /**
++   * Phase D — the signed-in viewer's own PUBLIC username (no u/ prefix) for
++   * the identity header, resolved server-side via the documented Devvit API.
++   * ADDITIVE optional field: null/absent means unresolved (generic player
++   * glyph in the header) — a Reddit user ID is NEVER sent to the client.
++   */
++  viewerName?: string | null;
+ };
+ 
+ /**
+diff --git a/tools/ui-interaction-check.mjs b/tools/ui-interaction-check.mjs
+index 2c3f294..36a5d39 100644
+--- a/tools/ui-interaction-check.mjs
++++ b/tools/ui-interaction-check.mjs
+@@ -332,11 +332,9 @@ if (lbButton) {
+   const panel = await page.evaluate(() => {
+     const modal = document.querySelector('.rf-lb');
+     if (!modal) return { open: false };
+-    const rows = [
+-      ...document.querySelectorAll('.rf-lb-rows:not(.is-viewer-solo) .rf-lb-row'),
+-    ];
++    const rows = [...document.querySelectorAll('.rf-lb-list .rf-lb-row')];
+     const total = document.querySelector('.rf-lb-total')?.textContent ?? '';
+-    const day = document.querySelector('.rf-lb-day')?.textContent ?? '';
++    const day = document.querySelector('.rf-lb .rf-screen-date')?.textContent ?? '';
+     const viewerRows = [...document.querySelectorAll('.rf-lb-row.is-viewer')];
+     const viewerRank = viewerRows[0]?.querySelector('.rf-lb-rank')?.textContent ?? '';
+     const medals = [...modal.querySelectorAll('.rf-lb-medal-1, .rf-lb-medal-2, .rf-lb-medal-3')].length;
+-- 
+2.39.5
+
