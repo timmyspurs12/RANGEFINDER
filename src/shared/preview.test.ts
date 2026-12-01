@@ -8,6 +8,7 @@ import { describe, it } from 'node:test';
 import { scoreApproved } from './scoring.ts';
 import {
   caughtScorePreview,
+  missScorePreview,
   formatPreviewPoints,
   precisionBand,
   widthDecades,
@@ -25,6 +26,36 @@ const mulberry = (seed: number): (() => number) => {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 };
+
+describe('missScorePreview — risk figure equals the approved score just outside the bound', () => {
+  it('equals scoreApproved(l,u,u+0.1,R).S exactly (the probe IS the formula)', () => {
+    const rng = mulberry(20261130);
+    for (let i = 0; i < 300; i++) {
+      const a = 2 + rng() * 1.5;
+      const b = a + 0.2 + rng() * (6 - a);
+      const l = a;
+      const u = b;
+      const probe = u + 0.1;
+      const server = scoreApproved(l, u, probe, R);
+      assert.equal(server.caught, false, 'probe must sit outside the interval');
+      assert.equal(missScorePreview(l, u, R), server.S);
+    }
+  });
+
+  it('is answer-independent and matches the pinned Winkler arithmetic', () => {
+    // Pure function of (l, u, R) — no answer parameter exists.
+    assert.equal(missScorePreview(3, 5, R), missScorePreview(3, 5, R));
+    // Pinned by hand: probe 5.1 → W = 2 + 20·0.1 = 4 → S = 100(1 − 4/4) = 0.
+    assert.ok(Math.abs(missScorePreview(3, 5, 4) - 0) < 1e-12);
+    // Widening does NOT rescue a same-depth miss — the 20× miss penalty
+    // dominates the width term: probe 5.3 → W = 2.2 + 2 = 4.2 → S = −5.
+    assert.ok(Math.abs(missScorePreview(3, 5.2, 4) - (-5)) < 1e-12);
+  });
+
+  it('is below the caught preview for the same interval (risk is honestly worse)', () => {
+    assert.ok(missScorePreview(3, 5, R) < caughtScorePreview(3, 5, R));
+  });
+});
 
 describe('caughtScorePreview — preview equals server score for ANY hit', () => {
   it('matches scoreApproved(l,u,y,R).S for every truth inside the interval (property test)', () => {

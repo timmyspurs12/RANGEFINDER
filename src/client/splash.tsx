@@ -6,16 +6,16 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ChallengePublic, DateStamp, StateResponse } from '../shared/api';
 import { formatUtcDayLabel } from '../shared/dayKey';
-import { GhostTutorial } from './components/GhostTutorial';
+import { FieldManual } from './components/FieldManual';
 import { InstrumentPlate } from './components/InstrumentPlate';
 
 /**
- * Splash (Stage 3.7): challenge-first, now with a skippable ghost-hand
- * tutorial. The real daily question is fetched read-only from GET /api/state
- * (public projection only — the answer never leaves the server
- * pre-submission) and becomes the hero, explained by the challenge-specific
- * instrument plate. The date comes from the single UTC-day source so the
- * stamp, header and challenge can never disagree.
+ * Splash — the briefing screen (frontend redesign): an editorial opening
+ * built ONLY from real data. The date chip stamps the CHALLENGE's own day
+ * (server-derived — a previous day's post reads "PRIOR CHALLENGE"), the hero
+ * is the actual question, the domain line is the actual permitted range, and
+ * the surveyor count is shown only when the server reports real players.
+ * The Field Manual opens as a modal; no fabricated issue numbers or counts.
  */
 export const Splash = () => {
   const [challenge, setChallenge] = useState<ChallengePublic | null>(null);
@@ -23,6 +23,7 @@ export const Splash = () => {
   // Truthful date stamp (playtest fix): the CHALLENGE's own day, never the
   // live clock — a previous day's post must never look like a fresh daily.
   const [stamp, setStamp] = useState<DateStamp | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -52,11 +53,8 @@ export const Splash = () => {
   // Pre-load (stamp null): the live clock as before. Once loaded: the
   // challenge's own day — "today" for the current challenge, the post's day
   // for a previous day's post (marked as prior, never as a fresh daily).
-  const stampLabel = stamp
-    ? stamp.label
-    : formatUtcDayLabel();
-  const today = stampLabel;
-  const prompt = challenge?.prompt ?? 'How close can you get to the truth?';
+  const today = stamp ? stamp.label : formatUtcDayLabel();
+
   // The Devvit context is only populated inside the Reddit WebView; degrade
   // gracefully (no personalization, generic footnote) wherever it is absent.
   const username: string | null = (() => {
@@ -68,42 +66,53 @@ export const Splash = () => {
   })();
 
   return (
-    <div className="rf-app rf-splash rf-splash-t">
-      <span className="rf-screw tl" aria-hidden="true" />
-      <span className="rf-screw tr" aria-hidden="true" />
-      <span className="rf-screw bl" aria-hidden="true" />
-      <span className="rf-screw br" aria-hidden="true" />
+    <div className="rf-app rf-splash">
+      {manualOpen ? <FieldManual onClose={() => setManualOpen(false)} /> : null}
 
       <header className="rf-nameplate">
         <span className="rf-brand">RANGEFINDER</span>
         <span className="rf-rule" aria-hidden="true" />
         <span className="rf-meta">
-          <span className="rf-meta-full">
-            {stamp?.stale ? 'PRIOR CHALLENGE' : 'DAILY SURVEY'} · {today}
-            {players !== null ? (
-              <>
-                {' '}
-                <span className="rf-meta-nowrap">· {players} SURVEYING</span>
-              </>
-            ) : null}
-          </span>
-          <span className="rf-meta-short">{today}</span>
+          <span className="rf-meta-full">DAILY ESTIMATE</span>
+          <span className="rf-meta-short">DAILY</span>
         </span>
       </header>
 
-      <span className="rf-kick">
-        {challenge
-          ? `${
-              stamp?.stale ? `The ${today} measurement` : 'Today’s measurement'
-            } · log scale ${challenge.minLabel}–${challenge.maxLabel}`
-          : 'Today’s measurement'}
-      </span>
+      <div className={`rf-issue${stamp?.stale ? ' rf-issue-stale' : ''}`}>
+        <span className={`rf-issue-label${stamp?.stale ? ' is-stale' : ''}`}>
+          <span className="rf-dot" aria-hidden="true" />
+          {stamp?.stale ? `PRIOR CHALLENGE · ${today}` : `TODAY · ${today}`}
+        </span>
+        {players !== null ? (
+          <span className="rf-issue-count">{players} surveying</span>
+        ) : null}
+      </div>
 
-      <h1 className="rf-q-hero">{prompt}</h1>
+      {stamp?.stale ? (
+        <p className="rf-stale-note" style={{ marginTop: 10 }} role="status">
+          You’re viewing the {today} challenge. Today’s challenge is the newest post in the
+          subreddit — this one stays open for late measurements.
+        </p>
+      ) : null}
 
-      <InstrumentPlate prompt={prompt} />
+      {challenge ? (
+        <>
+          <h1 className="rf-q-hero">{challenge.prompt}</h1>
+          <p className="rf-domain">
+            log scale <b>{challenge.minLabel}</b> — <b>{challenge.maxLabel}</b>
+          </p>
+        </>
+      ) : (
+        <h1 className="rf-q-hero">How close can you get to the truth?</h1>
+      )}
 
-      <GhostTutorial />
+      <InstrumentPlate prompt={challenge?.prompt ?? ''} />
+
+      <div className="rf-scoring">
+        <b>Calculated precision rewards you.</b> Set the tightest window you believe contains the
+        truth: a narrow range collects the most points if it catches, a wide range is safe but
+        scores little — and missing the truth scores <b>negative</b>.
+      </div>
 
       <div className="rf-splash-foot">
         <button
@@ -112,15 +121,12 @@ export const Splash = () => {
         >
           START MEASURING
         </button>
+        <button type="button" className="rf-btn-2" onClick={() => setManualOpen(true)}>
+          Field manual &amp; calibration rules
+        </button>
         <div className="rf-footnote">
           {username ? `Sighting in as ${username}` : 'You’re about to make an estimate'}
         </div>
-        {stamp?.stale ? (
-          <div className="rf-footnote" style={{ marginTop: 6 }}>
-            You’re viewing the {today} challenge — today’s challenge is the newest post in the
-            subreddit.
-          </div>
-        ) : null}
       </div>
     </div>
   );

@@ -175,7 +175,7 @@ export const ResultReveal = ({
     >
       <header className="rf-rv-head">
         <p className="rf-kick" style={{ margin: 0 }}>
-          Verification
+          <span className="rf-verdict-chip">{tier.label}</span>
           {!isStory ? (
             <button type="button" className="rf-rv-skip" onClick={skipAll}>
               Skip ▸▸
@@ -220,13 +220,13 @@ export const ResultReveal = ({
           <circle cx="98" cy="58" r="46" fill="none" stroke="currentColor" strokeWidth="2.5" />
           <circle cx="98" cy="58" r="38" fill="none" stroke="currentColor" strokeWidth="1.2" />
           <g fill="currentColor" textAnchor="middle">
-            <text x="98" y="48" fontFamily="Georgia, serif" fontSize="14" fontWeight="700" letterSpacing="1">
+            <text x="98" y="48" fontFamily="Georgia, 'Times New Roman', serif" fontSize="14" fontWeight="700" letterSpacing="1">
               {tier.label}
             </text>
-            <text x="98" y="64" fontFamily="Arial" fontSize="8.5" letterSpacing="1.5">
+            <text x="98" y="64" fontFamily="Menlo, Consolas, monospace" fontSize="8.5" letterSpacing="1.5">
               RANGEFINDER
             </text>
-            <text x="98" y="80" fontFamily="Arial" fontSize="8" letterSpacing="1">
+            <text x="98" y="80" fontFamily="Menlo, Consolas, monospace" fontSize="8" letterSpacing="1">
               {date}
             </text>
           </g>
@@ -251,13 +251,15 @@ export const ResultReveal = ({
               <span className="rf-gap-chip">×{missFactor?.toFixed(2)} OVER</span>
             </span>
           ) : null}
-          <span className="rf-truth" style={{ ['--rf-tl' as string]: `${truthPct}%` }}>
-            <i className="rf-bezel" />
-            <span className="rf-truth-chip">
-              TRUE · {result.answerLabel} {result.unit}
-            </span>
-          </span>
         </div>
+        {/* The truth pin lives OUTSIDE the rail so its bezel is never clipped
+            by the rail's overflow rounding; the stripzone carries the headroom. */}
+        <span className="rf-truth" style={{ ['--rf-tl' as string]: `${truthPct}%` }}>
+          <i className="rf-bezel" />
+          <span className="rf-truth-chip">
+            TRUE · {result.answerLabel} {result.unit}
+          </span>
+        </span>
         <div className="rf-ruler">
           {decades.map((t) => (
             <span key={t} aria-hidden="true">
@@ -269,14 +271,14 @@ export const ResultReveal = ({
 
       <div className="rf-gauge-row">
         <svg className="rf-gauge" viewBox="0 0 300 170" aria-hidden="true">
-          <path d="M 46 148 A 104 104 0 0 1 254 148" stroke="rgba(25,28,23,.22)" strokeWidth="14" fill="none" />
-          <path d="M 46 148 A 104 104 0 0 1 254 148" stroke="rgba(25,28,23,.35)" strokeWidth="2" strokeDasharray="2 8.6" fill="none" />
-          <text x="40" y="164" textAnchor="middle" fontFamily="Arial" fontSize="11" fill="rgba(25,28,23,.6)">0</text>
-          <text x="150" y="32" textAnchor="middle" fontFamily="Arial" fontSize="11" fill="rgba(25,28,23,.6)">50</text>
-          <text x="260" y="164" textAnchor="middle" fontFamily="Arial" fontSize="11" fill="rgba(25,28,23,.6)">100</text>
+          <path className="rf-g-track" d="M 46 148 A 104 104 0 0 1 254 148" strokeWidth="14" fill="none" />
+          <path className="rf-g-ticks" d="M 46 148 A 104 104 0 0 1 254 148" strokeWidth="2" strokeDasharray="2 8.6" fill="none" />
+          <text className="rf-g-label" x="40" y="164" textAnchor="middle">0</text>
+          <text className="rf-g-label" x="150" y="32" textAnchor="middle">50</text>
+          <text className="rf-g-label" x="260" y="164" textAnchor="middle">100</text>
           <g className="rf-gneedle" style={{ ['--rf-a' as string]: `${needle}deg` }}>
-            <line x1="150" y1="148" x2="150" y2="56" stroke="#c03a26" strokeWidth="3.5" strokeLinecap="round" />
-            <circle cx="150" cy="148" r="9" fill="#a67c2c" stroke="#4d3a12" strokeWidth="1.5" />
+            <line x1="150" y1="148" x2="150" y2="56" strokeWidth="3.5" strokeLinecap="round" />
+            <circle cx="150" cy="148" r="9" strokeWidth="1.5" />
           </g>
         </svg>
         <div className="rf-score">
@@ -318,7 +320,7 @@ export const ResultReveal = ({
             </>
           )}
         </p>
-        <p className="rf-hint" style={{ margin: '8px 22px 0' }}>
+        <p className="rf-hint" style={{ textAlign: 'center' }}>
           {result.explanation}
         </p>
         <div className="rf-source">

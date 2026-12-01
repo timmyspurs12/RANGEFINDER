@@ -92,7 +92,7 @@ export const ShareSheet = ({ challenge, result, daily, dateStamp, onClose }: Sha
             {copied === 'yes' ? 'Copied ✓' : copied === 'manual' ? 'Selected — copy it' : 'Copy'}
           </button>
           {hasNativeShare ? (
-            <button type="button" className="rf-btn rf-sheet-btn" onClick={() => void nativeShare()}>
+            <button type="button" className="rf-btn-2 rf-sheet-btn" onClick={() => void nativeShare()}>
               Share…
             </button>
           ) : null}

@@ -124,9 +124,16 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
   const decades: number[] = [];
   for (let t = Math.ceil(a); t <= Math.floor(b); t++) decades.push(t);
 
+  // 10 minor ticks per decade — the rail's fine ruling (visual only).
+  const minorPct = 100 / Math.max(1, Math.round((b - a) * 10));
+
   return (
     <div className={`rfd${disabled ? ' rfd-locked' : ''}`}>
-      <div className="rf-rail" aria-hidden="true">
+      <div
+        className="rf-rail"
+        aria-hidden="true"
+        style={{ ['--rf-minor' as string]: `${minorPct}%` }}
+      >
         <div className="rf-dim" style={{ left: 0, width: `${pct(l)}%` }} />
         <div className="rf-window" style={{ left: `${pct(l)}%`, width: `${pct(u) - pct(l)}%` }} />
         <div className="rf-dim" style={{ left: `${pct(u)}%`, right: 0 }} />
@@ -138,8 +145,18 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
           />
         ))}
       </div>
-      <span aria-hidden="true" className={thumbCls('lower')} style={{ left: `${pct(l)}%` }} />
-      <span aria-hidden="true" className={thumbCls('upper')} style={{ left: `${pct(u)}%` }} />
+      <span
+        aria-hidden="true"
+        className={thumbCls('lower')}
+        data-edge="L"
+        style={{ left: `${pct(l)}%` }}
+      />
+      <span
+        aria-hidden="true"
+        className={thumbCls('upper')}
+        data-edge="R"
+        style={{ left: `${pct(u)}%` }}
+      />
       <input
         className="rfd-input"
         type="range"

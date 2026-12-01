@@ -20,6 +20,19 @@ export function caughtScorePreview(l: number, u: number, R: number): number {
   return scoreApproved(l, u, l, R).S;
 }
 
+/**
+ * The exact score the server would return for this interval IF the truth
+ * lands just outside the nearest bound (0.1 decades beyond it). Like the
+ * caught preview, this probes the SAME approved scoring module the server
+ * scores with — the probe point is a fixed offset from the player's own
+ * bounds, so it never depends on (or leaks) the challenge answer. Displayed
+ * as the honest "if you're off" risk figure; the real miss can only be
+ * equal or better as the truth approaches the window edge.
+ */
+export function missScorePreview(l: number, u: number, R: number): number {
+  return scoreApproved(l, u, u + 0.1, R).S;
+}
+
 /** Selected width in decades (u − l). */
 export const widthDecades = (l: number, u: number): number => u - l;
 

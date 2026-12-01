@@ -1,9 +1,11 @@
 import { useState } from 'react';
+import type React from 'react';
 import { formatQuantity } from '../../shared/api';
 import type { ChallengePublic, DateStamp } from '../../shared/api';
 import {
   caughtScorePreview,
   formatPreviewPoints,
+  missScorePreview,
   precisionBand,
   widthDecades,
 } from '../../shared/preview';
@@ -21,12 +23,20 @@ type ChallengeCardProps = {
 
 type Editing = 'lower' | 'upper' | null;
 
+/** Fine-adjustment step: ±5% of the bound's physical value, in log space. */
+const NUDGE_FACTOR = Math.log10(1.05);
+/** Micro-vernier window shift, in decades. */
+const SHIFT_STEP = 0.05;
+/** Minimum window gap — the dial's one-tick rule (0.01 decades). */
+const MIN_GAP = 0.01;
+
 /**
- * The estimation screen (Stage 3.7): the instrument at work, now with a live
- * answer-independent preview — bounds, width, relative precision, and the
- * exact score IF the range catches the truth (computed by the shared scoring
- * module; no miss-side information exists anywhere in this component).
- * Values stay in log10 space internally; displayed quantities are physical.
+ * The measurement screen (frontend redesign): the brass vernier apparatus
+ * with live readouts, compact precision controls (±5% nudges and a micro
+ * window shift), tap-to-type exact entry, and the answer-independent
+ * risk/reward preview. All values come from the shared preview module, which
+ * probes the SAME approved scoring formula the server scores with — no
+ * answer-side information ever exists in this component.
  */
 export const ChallengeCard = ({
   challenge,
@@ -40,11 +50,12 @@ export const ChallengeCard = ({
   const [draft, setDraft] = useState('');
   const [invalid, setInvalid] = useState<string | null>(null);
 
-  const lowerKm = Math.pow(10, l);
-  const upperKm = Math.pow(10, u);
+  const lowerVal = Math.pow(10, l);
+  const upperVal = Math.pow(10, u);
   const width = widthDecades(l, u);
   const band = precisionBand(width, challenge.domain.b - challenge.domain.a);
   const ifCaught = caughtScorePreview(l, u, challenge.domain.b - challenge.domain.a);
+  const ifOutside = missScorePreview(l, u, challenge.domain.b - challenge.domain.a);
   const minV = Math.pow(10, challenge.domain.a);
   const maxV = Math.pow(10, challenge.domain.b);
 
@@ -55,7 +66,7 @@ export const ChallengeCard = ({
 
   const beginEdit = (which: Exclude<Editing, null>): void => {
     setInvalid(null);
-    setDraft(formatQuantity(which === 'lower' ? lowerKm : upperKm).replace(/,/g, ''));
+    setDraft(formatQuantity(which === 'lower' ? lowerVal : upperVal).replace(/,/g, ''));
     setEditing(which);
   };
 
@@ -93,6 +104,95 @@ export const ChallengeCard = ({
     setInvalid(null);
   };
 
+  /** Nudge one bound by ±5% (log space), clamped to the domain and the gap rule. */
+  const nudge = (which: 'lower' | 'upper', dir: 1 | -1): void => {
+    const raw = (which === 'lower' ? l : u) + dir * NUDGE_FACTOR;
+    if (which === 'lower') {
+      const clamped = Math.min(Math.max(raw, challenge.domain.a), u - MIN_GAP);
+      onChange(clamped, u);
+    } else {
+      const clamped = Math.max(Math.min(raw, challenge.domain.b), l + MIN_GAP);
+      onChange(l, clamped);
+    }
+  };
+
+  /** Shift the whole window without changing its width (micro-vernier). */
+  const shiftWindow = (dir: 1 | -1): void => {
+    const spanW = u - l;
+    const nextL = Math.min(Math.max(l + dir * SHIFT_STEP, challenge.domain.a), challenge.domain.b - spanW);
+    onChange(nextL, nextL + spanW);
+  };
+
+  const shiftDisabled = disabled || l <= challenge.domain.a || u >= challenge.domain.b;
+
+  const readout = (
+    which: 'lower' | 'upper',
+    label: string,
+    value: number,
+    editId: string
+  ): React.ReactElement =>
+    editing === which ? (
+      <div className="rf-counter is-editing">
+        <label className="rf-c-lab" htmlFor={editId}>
+          {label}
+        </label>
+        <input
+          id={editId}
+          className="rf-c-input"
+          inputMode="decimal"
+          autoComplete="off"
+          autoFocus
+          value={draft}
+          disabled={disabled}
+          aria-describedby={invalid !== null ? 'rf-edit-err' : undefined}
+          aria-invalid={invalid !== null}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commitEdit();
+            if (e.key === 'Escape') cancelEdit();
+          }}
+          onBlur={commitEdit}
+        />
+        <span className="rf-c-unit">{challenge.unit} · Enter ✓ · Esc ✕</span>
+      </div>
+    ) : (
+      <div className="rf-counter">
+        <button
+          type="button"
+          className="rf-counter-btn"
+          onClick={() => beginEdit(which)}
+          disabled={disabled}
+          aria-label={`${label} ${formatQuantity(value)} ${challenge.unit}. Tap to type an exact value.`}
+        >
+          <span className="rf-c-lab">{label} ⌄</span>
+          <span className="rf-c-val" aria-live="polite">
+            {formatQuantity(value)}
+          </span>
+          <span className="rf-c-unit">{challenge.unit}</span>
+        </button>
+        <div className="rf-c-nudges">
+          <button
+            type="button"
+            className="rf-nudge"
+            onClick={() => nudge(which, -1)}
+            disabled={disabled}
+            aria-label={`${label} 5% finer`}
+          >
+            −5%
+          </button>
+          <button
+            type="button"
+            className="rf-nudge"
+            onClick={() => nudge(which, 1)}
+            disabled={disabled}
+            aria-label={`${label} 5% coarser`}
+          >
+            +5%
+          </button>
+        </div>
+      </div>
+    );
+
   return (
     <div style={{ display: 'contents' }}>
       <header className="rf-g-top">
@@ -108,88 +208,12 @@ export const ChallengeCard = ({
       </header>
 
       <div className="rf-counters" aria-hidden="false">
-        {editing === 'lower' ? (
-          <div className="rf-counter is-editing">
-            <label className="rf-c-lab" htmlFor="rf-edit-low">
-              Lower bound
-            </label>
-            <input
-              id="rf-edit-low"
-              className="rf-c-input"
-              inputMode="decimal"
-              autoComplete="off"
-              autoFocus
-              value={draft}
-              disabled={disabled}
-              aria-describedby={invalid !== null ? 'rf-edit-err' : undefined}
-              aria-invalid={invalid !== null}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitEdit();
-                if (e.key === 'Escape') cancelEdit();
-              }}
-              onBlur={commitEdit}
-            />
-            <span className="rf-c-unit">{challenge.unit} · Enter ✓ · Esc ✕</span>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="rf-counter as-btn"
-            onClick={() => beginEdit('lower')}
-            disabled={disabled}
-            aria-label={`Lower bound ${formatQuantity(lowerKm)} ${challenge.unit}. Tap to type an exact value.`}
-          >
-            <span className="rf-c-lab">Lower bound ⌄</span>
-            <span className="rf-c-val" aria-live="polite">
-              {formatQuantity(lowerKm)}
-            </span>
-            <span className="rf-c-unit">{challenge.unit}</span>
-          </button>
-        )}
+        {readout('lower', 'Lower bound', lowerVal, 'rf-edit-low')}
         <div className="rf-c-joint" aria-hidden="true">
           <i />
           <i />
         </div>
-        {editing === 'upper' ? (
-          <div className="rf-counter is-editing">
-            <label className="rf-c-lab" htmlFor="rf-edit-high">
-              Upper bound
-            </label>
-            <input
-              id="rf-edit-high"
-              className="rf-c-input"
-              inputMode="decimal"
-              autoComplete="off"
-              autoFocus
-              value={draft}
-              disabled={disabled}
-              aria-describedby={invalid !== null ? 'rf-edit-err' : undefined}
-              aria-invalid={invalid !== null}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitEdit();
-                if (e.key === 'Escape') cancelEdit();
-              }}
-              onBlur={commitEdit}
-            />
-            <span className="rf-c-unit">{challenge.unit} · Enter ✓ · Esc ✕</span>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="rf-counter as-btn"
-            onClick={() => beginEdit('upper')}
-            disabled={disabled}
-            aria-label={`Upper bound ${formatQuantity(upperKm)} ${challenge.unit}. Tap to type an exact value.`}
-          >
-            <span className="rf-c-lab">Upper bound ⌄</span>
-            <span className="rf-c-val" aria-live="polite">
-              {formatQuantity(upperKm)}
-            </span>
-            <span className="rf-c-unit">{challenge.unit}</span>
-          </button>
-        )}
+        {readout('upper', 'Upper bound', upperVal, 'rf-edit-high')}
       </div>
 
       {invalid !== null ? (
@@ -215,13 +239,37 @@ export const ChallengeCard = ({
         </div>
       </div>
 
+      <div className="rf-shift">
+        <span className="rf-shift-label">Shift window</span>
+        <div className="rf-shift-actions">
+          <button
+            type="button"
+            className="rf-nudge"
+            onClick={() => shiftWindow(-1)}
+            disabled={shiftDisabled}
+            aria-label="Shift the window left by 0.05 decades"
+          >
+            ◀ 0.05
+          </button>
+          <button
+            type="button"
+            className="rf-nudge"
+            onClick={() => shiftWindow(1)}
+            disabled={shiftDisabled}
+            aria-label="Shift the window right by 0.05 decades"
+          >
+            0.05 ▶
+          </button>
+        </div>
+      </div>
+
       <div className="rf-preview" aria-live="polite">
         <div className="rf-prev-row">
           <span className="rf-prev-cell">
             <span className="rf-prev-lab">Range width</span>
-            <span className="rf-prev-num">{width.toFixed(2)} decades</span>
+            <span className="rf-prev-num">{width.toFixed(2)} dec</span>
           </span>
-          <span className={`rf-prev-band rf-band-${band.label.replace(' ', '-').toLowerCase()}`}>
+          <span className="rf-prev-band">
             <span className="rf-prev-lab">Precision</span>
             <span className="rf-prev-num">{band.label}</span>
             <span className="rf-prev-meter" aria-hidden="true">
@@ -229,20 +277,24 @@ export const ChallengeCard = ({
             </span>
           </span>
           <span className="rf-prev-cell rf-prev-catch">
-            <span className="rf-prev-lab">If you catch it</span>
+            <span className="rf-prev-lab">If caught</span>
             <span className="rf-prev-num">{formatPreviewPoints(ifCaught)} pts</span>
+          </span>
+          <span className="rf-prev-cell rf-prev-outside">
+            <span className="rf-prev-lab">If just outside</span>
+            <span className="rf-prev-num">{ifOutside.toFixed(1)} pts</span>
           </span>
         </div>
         <p className="rf-prev-note">
-          Exact score depends only on your width if the truth is inside — the server reveals the
-          verdict when you lock.
+          Risk figures come from the approved scoring formula at your current bounds — never from
+          the answer. A miss farther out scores lower.
         </p>
       </div>
 
       <p className="rf-howto">
-        Drag both <b>brass thumbs</b> (arrow keys work too — Shift jumps further), or tap a value
-        to type it. Wider windows are safer but score less; missing the truth scores{' '}
-        <b>negative</b>.
+        Drag the <b>L</b> and <b>R</b> handles (arrow keys fine-step, Shift jumps further), use the{' '}
+        <b>±5%</b> fine controls, or tap a readout to type it. Wider windows are safer but score
+        less; missing the truth scores <b>negative</b>.
       </p>
     </div>
   );

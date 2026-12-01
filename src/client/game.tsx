@@ -236,10 +236,6 @@ export const App = () => {
   if (mode.phase === 'loading') {
     return (
       <div className="rf-app rf-center">
-        <span className="rf-screw tl" aria-hidden="true" />
-        <span className="rf-screw tr" aria-hidden="true" />
-        <span className="rf-screw bl" aria-hidden="true" />
-        <span className="rf-screw br" aria-hidden="true" />
         <div className="rf-brand">RANGEFINDER</div>
         <div className="rf-kick">Sighting in…</div>
       </div>
@@ -249,10 +245,6 @@ export const App = () => {
   if (mode.phase === 'error' || !mode.challenge) {
     return (
       <div className="rf-app rf-center">
-        <span className="rf-screw tl" aria-hidden="true" />
-        <span className="rf-screw tr" aria-hidden="true" />
-        <span className="rf-screw bl" aria-hidden="true" />
-        <span className="rf-screw br" aria-hidden="true" />
         <div className="rf-brand">RANGEFINDER</div>
         <div className="rf-hint" style={{ textAlign: 'center', maxWidth: 420 }}>
           {mode.message ?? 'Something went wrong loading today’s challenge.'}
@@ -272,19 +264,15 @@ export const App = () => {
   );
   const staleNotice =
     mode.stamp && mode.stamp.stale ? (
-      <div className="rf-hint" style={{ textAlign: 'center' }}>
+      <p className="rf-stale-note" style={{ margin: '12px 0 0' }} role="status">
         You’re viewing the {mode.stamp.label} challenge — today’s challenge is the newest post in
         the subreddit.
-      </div>
+      </p>
     ) : null;
 
   if (mode.phase === 'result' && mode.result) {
     return (
       <div className="rf-app">
-        <span className="rf-screw tl" aria-hidden="true" />
-        <span className="rf-screw tr" aria-hidden="true" />
-        <span className="rf-screw bl" aria-hidden="true" />
-        <span className="rf-screw br" aria-hidden="true" />
         {header}
         {staleNotice}
         <ResultReveal
@@ -295,10 +283,10 @@ export const App = () => {
           dateStamp={mode.stamp ?? undefined}
           onShare={() => setShareOpen(true)}
         />
-        <div className="rf-hint" style={{ textAlign: 'center' }}>
+        <p className="rf-hint" style={{ textAlign: 'center' }}>
           New challenges daily. Discuss the answer in the comments — no spoilers for late players,
           please.
-        </div>
+        </p>
         {shareOpen ? (
           <ShareSheet
             challenge={mode.challenge}
@@ -314,10 +302,6 @@ export const App = () => {
 
   return (
     <div className="rf-app">
-      <span className="rf-screw tl" aria-hidden="true" />
-      <span className="rf-screw tr" aria-hidden="true" />
-      <span className="rf-screw bl" aria-hidden="true" />
-      <span className="rf-screw br" aria-hidden="true" />
       {header}
       {staleNotice}
       <ChallengeCard
@@ -329,13 +313,13 @@ export const App = () => {
         dateStamp={mode.stamp ?? undefined}
       />
       {mode.phase === 'failed' && mode.message ? (
-        <div
+        <p
           className="rf-hint"
           style={{ color: 'var(--rf-bad)', textAlign: 'center' }}
           role="alert"
         >
           {mode.message}
-        </div>
+        </p>
       ) : null}
       <button
         className={`rf-btn${armed ? ' is-armed' : ''}`}
@@ -372,9 +356,9 @@ export const App = () => {
         )}
       </button>
       {!mode.loggedIn ? (
-        <div className="rf-hint" style={{ textAlign: 'center' }}>
+        <p className="rf-hint" style={{ textAlign: 'center' }}>
           Sign in to Reddit to lock an estimate and record your result.
-        </div>
+        </p>
       ) : null}
     </div>
   );
