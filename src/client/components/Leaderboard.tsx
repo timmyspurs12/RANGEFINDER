@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ErrorResponse, LeaderboardEntry, LeaderboardResponse } from '../../shared/api';
 import { formatUtcDayLabel } from '../../shared/dayKey';
 import { BottomNav } from './BottomNav';
@@ -33,7 +33,13 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLOListElement | null>(null);
   const pinnedRef = useRef<HTMLDivElement | null>(null);
+  // Initially-loading: the first render already carries the skeleton state,
+  // so the fetch effect below never needs a synchronous setState.
   const [state, setState] = useState<LoadState>({ status: 'loading' });
+  /** Bumped by the retry button — re-runs the fetch effect. */
+  const [reloadKey, setReloadKey] = useState(0);
+  /** Monotonic load counter — a stale response must never win. */
+  const loadSeqRef = useRef(0);
   const [pulse, setPulse] = useState(false);
 
   useEffect(() => {
@@ -48,37 +54,48 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
     sheetRef.current?.focus();
   }, []);
 
-  const load = useCallback(async (): Promise<void> => {
-    // Never setState synchronously inside the mount effect — the first
-    // render already carries the loading state; every setState below follows
-    // an await.
-    try {
-      const res = await fetch('/api/leaderboard');
-      if (!res.ok) {
-        let message = `HTTP ${res.status}`;
-        try {
-          const err = (await res.json()) as ErrorResponse;
-          message = err.message ?? message;
-        } catch {
-          // keep default message
-        }
-        setState({ status: 'error', message });
-        return;
-      }
-      const data = (await res.json()) as LeaderboardResponse;
-      if (data.type !== 'leaderboard') {
-        setState({ status: 'error', message: 'unexpected response' });
-        return;
-      }
-      setState({ status: 'ready', data });
-    } catch (error) {
-      setState({ status: 'error', message: error instanceof Error ? error.message : 'network error' });
-    }
-  }, []);
-
+  // Loading flow (react-hooks/set-state-in-effect): this effect owns the
+  // /api/leaderboard fetch and NEVER calls setState synchronously in its
+  // body — every update happens inside a promise callback (`apply`), guarded
+  // by (a) the cleanup `cancelled` flag so an unmounted dialog never
+  // receives updates and (b) the sequence counter so a stale response can
+  // never overwrite a newer one (retry, StrictMode double-mount).
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    const seq = ++loadSeqRef.current;
+    const apply = (next: LoadState): void => {
+      if (cancelled || seq !== loadSeqRef.current) return;
+      setState(next);
+    };
+    fetch('/api/leaderboard')
+      .then(async (res): Promise<LoadState> => {
+        if (!res.ok) {
+          let message = `HTTP ${res.status}`;
+          try {
+            const err = (await res.json()) as ErrorResponse;
+            message = err.message ?? message;
+          } catch {
+            // keep the HTTP status as the message
+          }
+          return { status: 'error', message };
+        }
+        const data = (await res.json()) as LeaderboardResponse;
+        if (data.type !== 'leaderboard') {
+          return { status: 'error', message: 'unexpected response' };
+        }
+        return { status: 'ready', data };
+      })
+      .then((next) => apply(next))
+      .catch((error: unknown) =>
+        apply({
+          status: 'error',
+          message: error instanceof Error ? error.message : 'network error',
+        })
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
 
   const data = state.status === 'ready' ? state.data : null;
   const viewerInList = data?.entries.some((e) => e.isViewer) ?? false;
@@ -155,8 +172,10 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
               type="button"
               className="rf-btn rf-lb-retry"
               onClick={() => {
+                // User-initiated (an event handler, not an effect): flip to
+                // the skeleton immediately, then re-run the fetch effect.
                 setState({ status: 'loading' });
-                void load();
+                setReloadKey((k) => k + 1);
               }}
             >
               <RetryIcon size={18} />
