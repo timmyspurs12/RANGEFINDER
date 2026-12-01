@@ -1,0 +1,38 @@
+From 2e506600ef7200219224fc170b6c93ba4d763f26 Mon Sep 17 00:00:00 2001
+From: timmyspurs12 <196032606+timmyspurs12@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 21:40:37 +0000
+Subject: [PATCH] fix: bump transitive cross-spawn to 7.1.2 (lockfile only)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+GHSA-ghv9-86vm-4v8m (critical, Windows batch injection) — affects the
+@devvit/cli / eslint toolchain at build time only. In-range surgical
+update via 'npm update cross-spawn'; single lockfile entry, no
+package.json change, full battery green.
+
+Co-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>
+---
+ package-lock.json | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/package-lock.json b/package-lock.json
+index 7cb8fe5..03fb4bc 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -4385,9 +4385,9 @@
+       "license": "MIT"
+     },
+     "node_modules/cross-spawn": {
+-      "version": "7.0.6",
+-      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
+-      "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",
++      "version": "7.1.2",
++      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
++      "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
+       "license": "MIT",
+       "dependencies": {
+         "path-key": "^3.1.0",
+-- 
+2.39.5
+
