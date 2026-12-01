@@ -1,0 +1,159 @@
+From 5457f13b9a28b2f5b4550be6202b7724cfc892c4 Mon Sep 17 00:00:00 2001
+From: timmyspurs12 <196032606+timmyspurs12@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 15:07:21 +0000
+Subject: [PATCH] fix(client): leaderboard fetch effect no longer synchronously
+ updates state
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+eslint-plugin-react-hooks 7.1.1 flags react-hooks/set-state-in-effect at
+Leaderboard.tsx 80:10: the mount effect called the load() useCallback
+directly, and the rule traces setState through that invocation (it does
+not credit await boundaries across the call).
+
+Refactor (component-local, no contract/UI/ranking changes):
+- The state starts at { status: 'loading' } (initially-loading) — the
+  first render already carries the skeleton, so the effect never needs a
+  synchronous update.
+- The effect owns the /api/leaderboard fetch; every setState happens
+  inside promise callbacks (apply), so nothing in the effect body updates
+  state synchronously.
+- apply() is guarded by the cleanup 'cancelled' flag (an unmounted dialog
+  never receives updates) and by a monotonic sequence counter (a stale
+  response — late retry, StrictMode double-mount — can never overwrite a
+  newer result).
+- Retry keeps its behaviour: the click handler (an event, not an effect)
+  flips to the skeleton immediately and bumps reloadKey, which re-runs
+  the fetch effect. Response handling (error-body message, unexpected
+  type, network catch) is preserved verbatim.
+
+No eslint-disable comments, no timers, no changes to leaderboard data,
+design, identity handling or server contracts. Validation: lint clean,
+typecheck clean, unit 142/142, spec 18/18, harness 8/8, build OK,
+interaction checks 24/24 (incl. live skeleton→ready and retry→skeleton→
+error transitions).
+
+Co-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>
+---
+ src/client/components/Leaderboard.tsx | 83 ++++++++++++++++-----------
+ 1 file changed, 51 insertions(+), 32 deletions(-)
+
+diff --git a/src/client/components/Leaderboard.tsx b/src/client/components/Leaderboard.tsx
+index d9ce894..117bc75 100644
+--- a/src/client/components/Leaderboard.tsx
++++ b/src/client/components/Leaderboard.tsx
+@@ -1,4 +1,4 @@
+-import { useCallback, useEffect, useRef, useState } from 'react';
++import { useEffect, useRef, useState } from 'react';
+ import type { ErrorResponse, LeaderboardEntry, LeaderboardResponse } from '../../shared/api';
+ import { formatUtcDayLabel } from '../../shared/dayKey';
+ import { BottomNav } from './BottomNav';
+@@ -33,7 +33,13 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+   const sheetRef = useRef<HTMLDivElement | null>(null);
+   const listRef = useRef<HTMLOListElement | null>(null);
+   const pinnedRef = useRef<HTMLDivElement | null>(null);
++  // Initially-loading: the first render already carries the skeleton state,
++  // so the fetch effect below never needs a synchronous setState.
+   const [state, setState] = useState<LoadState>({ status: 'loading' });
++  /** Bumped by the retry button — re-runs the fetch effect. */
++  const [reloadKey, setReloadKey] = useState(0);
++  /** Monotonic load counter — a stale response must never win. */
++  const loadSeqRef = useRef(0);
+   const [pulse, setPulse] = useState(false);
+ 
+   useEffect(() => {
+@@ -48,37 +54,48 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+     sheetRef.current?.focus();
+   }, []);
+ 
+-  const load = useCallback(async (): Promise<void> => {
+-    // Never setState synchronously inside the mount effect — the first
+-    // render already carries the loading state; every setState below follows
+-    // an await.
+-    try {
+-      const res = await fetch('/api/leaderboard');
+-      if (!res.ok) {
+-        let message = `HTTP ${res.status}`;
+-        try {
+-          const err = (await res.json()) as ErrorResponse;
+-          message = err.message ?? message;
+-        } catch {
+-          // keep default message
+-        }
+-        setState({ status: 'error', message });
+-        return;
+-      }
+-      const data = (await res.json()) as LeaderboardResponse;
+-      if (data.type !== 'leaderboard') {
+-        setState({ status: 'error', message: 'unexpected response' });
+-        return;
+-      }
+-      setState({ status: 'ready', data });
+-    } catch (error) {
+-      setState({ status: 'error', message: error instanceof Error ? error.message : 'network error' });
+-    }
+-  }, []);
+-
++  // Loading flow (react-hooks/set-state-in-effect): this effect owns the
++  // /api/leaderboard fetch and NEVER calls setState synchronously in its
++  // body — every update happens inside a promise callback (`apply`), guarded
++  // by (a) the cleanup `cancelled` flag so an unmounted dialog never
++  // receives updates and (b) the sequence counter so a stale response can
++  // never overwrite a newer one (retry, StrictMode double-mount).
+   useEffect(() => {
+-    void load();
+-  }, [load]);
++    let cancelled = false;
++    const seq = ++loadSeqRef.current;
++    const apply = (next: LoadState): void => {
++      if (cancelled || seq !== loadSeqRef.current) return;
++      setState(next);
++    };
++    fetch('/api/leaderboard')
++      .then(async (res): Promise<LoadState> => {
++        if (!res.ok) {
++          let message = `HTTP ${res.status}`;
++          try {
++            const err = (await res.json()) as ErrorResponse;
++            message = err.message ?? message;
++          } catch {
++            // keep the HTTP status as the message
++          }
++          return { status: 'error', message };
++        }
++        const data = (await res.json()) as LeaderboardResponse;
++        if (data.type !== 'leaderboard') {
++          return { status: 'error', message: 'unexpected response' };
++        }
++        return { status: 'ready', data };
++      })
++      .then((next) => apply(next))
++      .catch((error: unknown) =>
++        apply({
++          status: 'error',
++          message: error instanceof Error ? error.message : 'network error',
++        })
++      );
++    return () => {
++      cancelled = true;
++    };
++  }, [reloadKey]);
+ 
+   const data = state.status === 'ready' ? state.data : null;
+   const viewerInList = data?.entries.some((e) => e.isViewer) ?? false;
+@@ -155,8 +172,10 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+               type="button"
+               className="rf-btn rf-lb-retry"
+               onClick={() => {
++                // User-initiated (an event handler, not an effect): flip to
++                // the skeleton immediately, then re-run the fetch effect.
+                 setState({ status: 'loading' });
+-                void load();
++                setReloadKey((k) => k + 1);
+               }}
+             >
+               <RetryIcon size={18} />
+-- 
+2.39.5
+
