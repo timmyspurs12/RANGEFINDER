@@ -1,0 +1,1741 @@
+From cfa295a711f18c8cf632d98ea9b69966462cf747 Mon Sep 17 00:00:00 2001
+From: timmyspurs12 <196032606+timmyspurs12@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 13:12:08 +0000
+Subject: [PATCH] =?UTF-8?q?feat(server,client):=20Phase=20C=20=E2=80=94=20?=
+ =?UTF-8?q?daily=20community=20leaderboard?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Day-scoped daily standings for the exact UTC challenge day of the post
+being viewed, built on the existing Redis sorted-set infrastructure with
+one new write inside the approved atomic finalize transaction.
+
+CRITICAL FINDING (disclosed, not worked around): challenge ids recur in
+the 34-day rotation while per-challenge keys outlive 35-day TTLs, so the
+existing challenge:{id}:scores set mixes different UTC days' scores and
+is UNSAFE as a daily leaderboard source. It keeps its approved stats
+purpose (players/percentile) untouched; the leaderboard reads a NEW
+day-scoped key challenge:{id}:scores:{day} written atomically with
+acceptance — one ZADD per accepted submission, duplicates/retries/aborts
+can never create entries, and repeated challenge ids across cycles never
+combine.
+
+Server (all ranking authoritative, reads bounded: zCard + top-10 range +
+zScore + one tie-edge probe + zRank):
+- store.ts: leaderboardScoresKey, day-aware submitEstimate (day stamped
+  onto the persisted record for exact erasure), eraseUser removes the
+  caller's board entries (post day + record stamp, deduplicated).
+- leaderboard.ts: competition ranking (equal scores share a rank, no
+  invented tie-breaker; negatives rank correctly), top-10 truncation,
+  tie-exact viewer rank outside the top 10 via the tie-block end member
+  (rank = total − ascendingRank), per-player username resolution through
+  reddit.getUserById (documented API; new devvit.json permission reddit:
+  true) that degrades to neutral Player #N fallbacks, and a payload that
+  NEVER contains Reddit user IDs or answer values.
+- routes/api.ts: GET /api/leaderboard — identity/challenge/day all from
+  the authenticated context (never the query string); structured error
+  states; submit/erase now resolve the exact day server-side.
+
+Client (Alpine language unchanged, game untouched):
+- components/Leaderboard.tsx: modal overlay (FieldManual pattern, Escape
+  closes, focus management) with day-stamped heading, restrained
+  brass/mineral podium for ranks 1-3, highlighted viewer row, dotted
+  separator + solo row for the viewer outside the top 10, total players,
+  loading/empty/error states with retry.
+- ResultReveal gains a LEADERBOARD action beside SHARE READING; game.tsx
+  wires the overlay; index.css adds .rf-lb styles only.
+
+Regression: +27 store tests (day scoping, atomicity, erasure, cycle
+recurrence) and 19 leaderboard tests (ordering, negatives, ties, top-10
+truncation, outside-viewer rank, exact UTC-day isolation, repeated
+challenge ids, no duplicates on repeated finalization, unaccepted
+submissions absent, fallback names, no ID/answer leakage) — unit battery
+142. tools/ui-interaction-check.mjs +12 live checks (24/24): finalize →
+result screen → overlay at 390/360 px, medals, totals, viewer solo row,
+no t2_ IDs in the DOM, close returns to the untouched result screen.
+
+Co-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>
+---
+ devvit.json                            |   3 +-
+ package.json                           |   2 +-
+ src/client/components/Leaderboard.tsx  | 179 +++++++++++++
+ src/client/components/ResultReveal.tsx |  20 +-
+ src/client/game.tsx                    |   4 +
+ src/client/index.css                   | 201 +++++++++++++++
+ src/server/leaderboard.test.ts         | 334 +++++++++++++++++++++++++
+ src/server/leaderboard.ts              | 230 +++++++++++++++++
+ src/server/routes/api.ts               |  85 ++++++-
+ src/server/store.test.ts               | 110 ++++++++
+ src/server/store.ts                    |  69 ++++-
+ src/shared/api.ts                      |  36 +++
+ tools/ui-interaction-check.mjs         | 118 ++++++++-
+ 13 files changed, 1375 insertions(+), 16 deletions(-)
+ create mode 100644 src/client/components/Leaderboard.tsx
+ create mode 100644 src/server/leaderboard.test.ts
+ create mode 100644 src/server/leaderboard.ts
+
+diff --git a/devvit.json b/devvit.json
+index 131b22e..fa01e23 100644
+--- a/devvit.json
++++ b/devvit.json
+@@ -32,7 +32,8 @@
+     "onAppInstall": "/internal/triggers/on-app-install"
+   },
+   "permissions": {
+-    "redis": true
++    "redis": true,
++    "reddit": true
+   },
+   "scripts": {
+     "dev": "vite build --watch",
+diff --git a/package.json b/package.json
+index 417a770..4a5efbf 100644
+--- a/package.json
++++ b/package.json
+@@ -8,7 +8,7 @@
+     "build": "vite build",
+     "dev": "devvit playtest",
+     "typecheck": "tsc --build",
+-    "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test src/server/challenge.test.ts src/server/scoring.test.ts src/server/store.test.ts src/server/record.test.ts src/shared/preview.test.ts src/shared/tiers.test.ts src/client/sliderGeometry.test.ts src/server/dailyPost.test.ts",
++    "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test src/server/challenge.test.ts src/server/scoring.test.ts src/server/store.test.ts src/server/leaderboard.test.ts src/server/record.test.ts src/shared/preview.test.ts src/shared/tiers.test.ts src/client/sliderGeometry.test.ts src/server/dailyPost.test.ts",
+     "test:spec": "node --test spec/scoring.test.cjs",
+     "test": "npm run test:spec && npm run test:unit && npm run test:harness && npm run audit:bundle",
+     "lint": "eslint 'src/**/*.{ts,tsx}'",
+diff --git a/src/client/components/Leaderboard.tsx b/src/client/components/Leaderboard.tsx
+new file mode 100644
+index 0000000..d1e4929
+--- /dev/null
++++ b/src/client/components/Leaderboard.tsx
+@@ -0,0 +1,179 @@
++import { useCallback, useEffect, useRef, useState } from 'react';
++import type { ErrorResponse, LeaderboardEntry, LeaderboardResponse } from '../../shared/api';
++import { formatUtcDayLabel } from '../../shared/dayKey';
++
++type LeaderboardProps = {
++  onClose: () => void;
++};
++
++type LoadState =
++  | { status: 'loading' }
++  | { status: 'error'; message: string }
++  | { status: 'ready'; data: LeaderboardResponse };
++
++/**
++ * Phase C — the daily community leaderboard, presented as a modal overlay in
++ * the approved Alpine Precision language (graphite panel, brass accents,
++ * mineral-green wins, warm-ivory text). Every number comes from the server's
++ * /api/leaderboard read model: ranks, resolved public usernames (or neutral
++ * fallback labels) and the exact approved scores. No redesign of the game —
++ * this opens from the result screen's LEADERBOARD action and closes back to it.
++ */
++export const Leaderboard = ({ onClose }: LeaderboardProps) => {
++  const sheetRef = useRef<HTMLDivElement | null>(null);
++  const [state, setState] = useState<LoadState>({ status: 'loading' });
++  const [attempt, setAttempt] = useState(0);
++
++  useEffect(() => {
++    const onKey = (e: KeyboardEvent): void => {
++      if (e.key === 'Escape') onClose();
++    };
++    window.addEventListener('keydown', onKey);
++    return () => window.removeEventListener('keydown', onKey);
++  }, [onClose]);
++
++  useEffect(() => {
++    sheetRef.current?.focus();
++  }, []);
++
++  const load = useCallback(async (): Promise<void> => {
++    // Never setState synchronously inside the mount effect — the first
++    // render already carries the loading state; every setState below follows
++    // an await.
++    try {
++      const res = await fetch('/api/leaderboard');
++      if (!res.ok) {
++        let message = `HTTP ${res.status}`;
++        try {
++          const err = (await res.json()) as ErrorResponse;
++          message = err.message ?? message;
++        } catch {
++          // keep default message
++        }
++        setState({ status: 'error', message });
++        return;
++      }
++      const data = (await res.json()) as LeaderboardResponse;
++      if (data.type !== 'leaderboard') {
++        setState({ status: 'error', message: 'unexpected response' });
++        return;
++      }
++      setState({ status: 'ready', data });
++    } catch (error) {
++      setState({ status: 'error', message: error instanceof Error ? error.message : 'network error' });
++    }
++  }, []);
++
++  useEffect(() => {
++    void load();
++  }, [load, attempt]);
++
++  const dayLabel =
++    state.status === 'ready' ? formatUtcDayLabel(Date.parse(`${state.data.day}T00:00:00Z`)) : null;
++  const viewerInTop10 = state.status === 'ready' && state.data.entries.some((e) => e.isViewer);
++
++  return (
++    <div className="rf-modal-wrap" role="dialog" aria-modal="true" aria-label="Daily community leaderboard">
++      <div className="rf-modal-backdrop" onClick={onClose} />
++      <div className="rf-modal rf-lb" ref={sheetRef} tabIndex={-1}>
++        <div className="rf-modal-head">
++          <span className="rf-modal-title">Community Standings</span>
++          <button type="button" className="rf-modal-close" onClick={onClose} aria-label="Close">
++            ✕
++          </button>
++        </div>
++        <p className="rf-lb-day">
++          {dayLabel ? (
++            <>
++              TODAY’S CHALLENGE · <b>{dayLabel}</b> UTC
++            </>
++          ) : (
++            'TODAY’S CHALLENGE'
++          )}
++        </p>
++
++        {state.status === 'loading' ? (
++          <div className="rf-lb-state" aria-live="polite">
++            <span className="rf-lb-pulse" aria-hidden="true" />
++            <p>Reading the standings…</p>
++          </div>
++        ) : null}
++
++        {state.status === 'error' ? (
++          <div className="rf-lb-state" aria-live="polite">
++            <p className="rf-lb-err">Standings are unavailable right now — {state.message}</p>
++            <button
++              type="button"
++              className="rf-btn-ghost"
++              onClick={() => {
++                setState({ status: 'loading' });
++                setAttempt((n) => n + 1);
++              }}
++            >
++              TRY AGAIN
++            </button>
++          </div>
++        ) : null}
++
++        {state.status === 'ready' && state.data.total === 0 ? (
++          <div className="rf-lb-state" aria-live="polite">
++            <p>
++              <b>No readings locked yet today.</b>
++            </p>
++            <p className="rf-lb-sub">Lock an estimate on the measurement screen to claim the first row.</p>
++          </div>
++        ) : null}
++
++        {state.status === 'ready' && state.data.total > 0 ? (
++          <>
++            <ol className="rf-lb-rows">
++              {state.data.entries.map((e) => (
++                <BoardRow key={`${e.rank}-${e.fallbackLabel}-${e.score}`} entry={e} />
++              ))}
++            </ol>
++            {state.data.viewer && !viewerInTop10 ? (
++              <>
++                <div className="rf-lb-gap" aria-hidden="true">
++                  <span />
++                  <span />
++                  <span />
++                </div>
++                <ol className="rf-lb-rows is-viewer-solo">
++                  <BoardRow entry={state.data.viewer} />
++                </ol>
++              </>
++            ) : null}
++            <p className="rf-lb-total">
++              <b>{state.data.total}</b> {state.data.total === 1 ? 'player' : 'players'} with locked readings
++              today
++            </p>
++            <p className="rf-lb-note">
++              Daily total = the approved score of your locked reading. Equal scores share a rank;
++              negative scores are valid. Names resolve from Reddit; unresolved accounts appear as
++              Player #N.
++            </p>
++          </>
++        ) : null}
++      </div>
++    </div>
++  );
++};
++
++/** One board row — rank medal, resolved name (or fallback), exact score. */
++const BoardRow = ({ entry }: { entry: LeaderboardEntry }) => {
++  const medal = entry.rank <= 3 ? ` rf-lb-medal-${entry.rank}` : '';
++  return (
++    <li className={`rf-lb-row${entry.isViewer ? ' is-viewer' : ''}${medal}`}>
++      <span className="rf-lb-rank" aria-label={`rank ${entry.rank}`}>
++        {entry.rank}
++      </span>
++      <span className="rf-lb-name">
++        {entry.isViewer ? <span className="rf-lb-you">YOU</span> : null}
++        {entry.name ?? (entry.isViewer ? null : entry.fallbackLabel)}
++      </span>
++      <span className={`rf-lb-score${entry.score < 0 ? ' is-negative' : ''}`}>
++        {entry.score.toFixed(1)}
++      </span>
++    </li>
++  );
++};
+diff --git a/src/client/components/ResultReveal.tsx b/src/client/components/ResultReveal.tsx
+index b824be8..6787762 100644
+--- a/src/client/components/ResultReveal.tsx
++++ b/src/client/components/ResultReveal.tsx
+@@ -14,6 +14,8 @@ type ResultRevealProps = {
+   dateStamp?: DateStamp | undefined;
+   /** Opens the share sheet (Stage 3.7). */
+   onShare?: () => void;
++  /** Opens the daily community leaderboard (Phase C). */
++  onLeaderboard?: () => void;
+ };
+ 
+ type Phase = 'pulse' | 'travel' | 'stamp' | 'story';
+@@ -34,6 +36,7 @@ export const ResultReveal = ({
+   daily,
+   dateStamp,
+   onShare,
++  onLeaderboard,
+ }: ResultRevealProps) => {
+   const span = challenge.domain.b - challenge.domain.a;
+   const toPct = (v: number): number => ((v - challenge.domain.a) / span) * 100;
+@@ -329,11 +332,18 @@ export const ResultReveal = ({
+             {challenge.source.name}
+           </a>
+         </div>
+-        {onShare ? (
+-          <div style={{ display: 'flex', justifyContent: 'center', margin: '4px 0 6px' }}>
+-            <button type="button" className="rf-btn rf-share-btn" onClick={onShare}>
+-              SHARE READING
+-            </button>
++        {onShare || onLeaderboard ? (
++          <div className="rf-rv-actions">
++            {onShare ? (
++              <button type="button" className="rf-btn rf-share-btn" onClick={onShare}>
++                SHARE READING
++              </button>
++            ) : null}
++            {onLeaderboard ? (
++              <button type="button" className="rf-btn-2" onClick={onLeaderboard}>
++                LEADERBOARD
++              </button>
++            ) : null}
+           </div>
+         ) : null}
+       </div>
+diff --git a/src/client/game.tsx b/src/client/game.tsx
+index 855031f..8d0da02 100644
+--- a/src/client/game.tsx
++++ b/src/client/game.tsx
+@@ -13,6 +13,7 @@ import type {
+ } from '../shared/api';
+ import { formatUtcDayLabel } from '../shared/dayKey';
+ import { ChallengeCard } from './components/ChallengeCard';
++import { Leaderboard } from './components/Leaderboard';
+ import { ShareSheet } from './components/ShareSheet';
+ import { ResultReveal } from './components/ResultReveal';
+ 
+@@ -194,6 +195,7 @@ export const App = () => {
+   // ~550 ms hold locks immediately. Prevents accidental submissions.
+   const [daily, setDaily] = useState<StateResponse['daily']>(undefined);
+   const [shareOpen, setShareOpen] = useState(false);
++  const [lbOpen, setLbOpen] = useState(false);
+   const [armed, setArmed] = useState(false);
+   const holdTimer = useRef<number | null>(null);
+   const armTimer = useRef<number | null>(null);
+@@ -283,6 +285,7 @@ export const App = () => {
+           daily={daily}
+           dateStamp={mode.stamp ?? undefined}
+           onShare={() => setShareOpen(true)}
++          onLeaderboard={() => setLbOpen(true)}
+         />
+         <p className="rf-hint" style={{ textAlign: 'center' }}>
+           New challenges daily. Discuss the answer in the comments — no spoilers for late players,
+@@ -297,6 +300,7 @@ export const App = () => {
+             onClose={() => setShareOpen(false)}
+           />
+         ) : null}
++        {lbOpen ? <Leaderboard onClose={() => setLbOpen(false)} /> : null}
+         </div>
+       </div>
+     );
+diff --git a/src/client/index.css b/src/client/index.css
+index 95d4cd0..937034b 100644
+--- a/src/client/index.css
++++ b/src/client/index.css
+@@ -549,6 +549,207 @@ body {
+   outline-offset: 2px;
+ }
+ 
++/* ============ COMMUNITY STANDINGS (Phase C modal) ============ */
++/* Alpine language only: graphite panel, brass rank medals, mineral-green
++   wins, warm-ivory names; negative scores carry the app's miss colour. */
++
++.rf-rv-actions {
++  display: flex;
++  justify-content: center;
++  align-items: center;
++  flex-wrap: wrap;
++  gap: 10px;
++  margin: 4px 0 6px;
++}
++
++.rf-lb {
++  max-width: 420px;
++}
++
++.rf-lb-day {
++  margin: 0 0 10px;
++  font-family: var(--rf-mono);
++  font-size: 11px;
++  letter-spacing: 0.14em;
++  color: var(--rf-text-3);
++}
++.rf-lb-day b {
++  color: var(--rf-brass-hi);
++  font-weight: 600;
++}
++
++.rf-lb-state {
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  justify-content: center;
++  gap: 10px;
++  min-height: 140px;
++  text-align: center;
++  color: var(--rf-text-2);
++  font-size: 14px;
++}
++.rf-lb-state p {
++  margin: 0;
++}
++.rf-lb-err {
++  color: var(--rf-bad);
++  font-size: 13px;
++}
++.rf-lb-sub {
++  color: var(--rf-text-3);
++  font-size: 13px;
++}
++.rf-lb-pulse {
++  width: 10px;
++  height: 10px;
++  border-radius: 999px;
++  background: var(--rf-brass);
++  animation: rf-lb-pulse 1.1s ease-in-out infinite;
++}
++@keyframes rf-lb-pulse {
++  0%,
++  100% {
++    opacity: 0.35;
++    transform: scale(0.8);
++  }
++  50% {
++    opacity: 1;
++    transform: scale(1.15);
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  .rf-lb-pulse {
++    animation: none;
++    opacity: 0.8;
++  }
++}
++
++.rf-lb-rows {
++  list-style: none;
++  margin: 0;
++  padding: 0;
++  display: flex;
++  flex-direction: column;
++  gap: 4px;
++}
++
++.rf-lb-row {
++  display: grid;
++  grid-template-columns: 30px minmax(0, 1fr) auto;
++  align-items: center;
++  gap: 10px;
++  padding: 7px 10px;
++  border-radius: 8px;
++  border: 1px solid transparent;
++  min-width: 0;
++}
++.rf-lb-row.is-viewer {
++  background: rgba(197, 155, 39, 0.1);
++  border-color: var(--rf-brass-line);
++}
++
++.rf-lb-rank {
++  width: 26px;
++  height: 26px;
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  border-radius: 999px;
++  font-family: var(--rf-mono);
++  font-size: 12px;
++  font-weight: 600;
++  color: var(--rf-text-3);
++  border: 1px solid var(--rf-line);
++}
++/* Restrained podium: 1st brass-filled, 2nd brass outline, 3rd quiet outline. */
++.rf-lb-row.rf-lb-medal-1 .rf-lb-rank {
++  background: linear-gradient(180deg, #d9ae3f, var(--rf-brass) 55%, var(--rf-brass-lo));
++  border-color: rgba(0, 0, 0, 0.4);
++  color: #221a04;
++}
++.rf-lb-row.rf-lb-medal-2 .rf-lb-rank {
++  border-color: var(--rf-brass-line);
++  color: var(--rf-brass-hi);
++}
++.rf-lb-row.rf-lb-medal-3 .rf-lb-rank {
++  border-color: var(--rf-line-2);
++  color: var(--rf-text-2);
++}
++
++.rf-lb-name {
++  font-family: var(--rf-mono);
++  font-size: 13px;
++  color: var(--rf-text);
++  white-space: nowrap;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  min-width: 0;
++  display: inline-flex;
++  align-items: center;
++  gap: 6px;
++}
++.rf-lb-row.is-viewer .rf-lb-name {
++  color: var(--rf-brass-hi);
++}
++.rf-lb-you {
++  flex: 0 0 auto;
++  font-size: 9px;
++  font-weight: 700;
++  letter-spacing: 0.12em;
++  color: var(--rf-brass-hi);
++  border: 1px solid var(--rf-brass-line);
++  border-radius: 4px;
++  padding: 1px 5px;
++}
++
++.rf-lb-score {
++  font-family: var(--rf-mono);
++  font-size: 13px;
++  font-weight: 600;
++  color: var(--rf-text);
++  font-variant-numeric: tabular-nums;
++}
++.rf-lb-score.is-negative {
++  color: var(--rf-bad);
++}
++.rf-lb-row.is-viewer .rf-lb-score {
++  color: var(--rf-brass-hi);
++}
++.rf-lb-row.is-viewer .rf-lb-score.is-negative {
++  color: var(--rf-bad);
++}
++
++.rf-lb-gap {
++  display: flex;
++  justify-content: center;
++  gap: 6px;
++  padding: 4px 0;
++}
++.rf-lb-gap span {
++  width: 4px;
++  height: 4px;
++  border-radius: 999px;
++  background: var(--rf-faint);
++}
++
++.rf-lb-total {
++  margin: 12px 0 0;
++  text-align: center;
++  font-size: 13px;
++  color: var(--rf-text-2);
++}
++.rf-lb-total b {
++  color: var(--rf-text);
++}
++.rf-lb-note {
++  margin: 6px 0 0;
++  text-align: center;
++  font-size: 11px;
++  line-height: 1.5;
++  color: var(--rf-text-3);
++}
++
+ /* ---- Field-manual demo rail (the ghost-hand loop) ---- */
+ 
+ .gt {
+diff --git a/src/server/leaderboard.test.ts b/src/server/leaderboard.test.ts
+new file mode 100644
+index 0000000..9d70c99
+--- /dev/null
++++ b/src/server/leaderboard.test.ts
+@@ -0,0 +1,334 @@
++// Phase C — leaderboard read-model regression tests.
++//
++// HONEST SCOPE: the Redis fake below mirrors the semantics verified against
++// the installed @devvit/redis 0.15.x typings and standard Redis 6.2 ZRANGE
++// semantics (BYSCORE/REV/LIMIT; ascending order = score asc, ties member lex
++// asc; zRank ascending 0-based with lowest score at rank 0). The ranking and
++// shaping logic under test is the code that runs in production; the
++// finalize-side write guarantees live in store.test.ts.
++//
++// Run: npm run test:unit
++
++import test from 'node:test';
++import assert from 'node:assert/strict';
++
++import {
++  competitionRanks,
++  fetchDailyLeaderboard,
++  resolveNames,
++  shapeLeaderboard,
++  viewerCompetitionRank,
++} from './leaderboard.ts';
++import { leaderboardScoresKey } from './store.ts';
++
++/** Faithful in-memory sorted set with the Redis semantics the board relies on. */
++class FakeZsetRedis {
++  zsets = new Map<string, Map<string, number>>();
++
++  zAdd(key: string, ...members: { member: string; score: number }[]): void {
++    let z = this.zsets.get(key);
++    if (!z) {
++      z = new Map();
++      this.zsets.set(key, z);
++    }
++    for (const m of members) z.set(m.member, m.score);
++  }
++
++  /** Ascending entries: score asc, ties member lex asc (Redis ZRANGE order). */
++  ascending(key: string): { member: string; score: number }[] {
++    const z = this.zsets.get(key);
++    if (!z) return [];
++    return [...z.entries()]
++      .sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
++      .map(([member, score]) => ({ member, score }));
++  }
++
++  async zCard(key: string): Promise<number> {
++    return this.zsets.get(key)?.size ?? 0;
++  }
++
++  async zScore(key: string, member: string): Promise<number | undefined> {
++    return this.zsets.get(key)?.get(member);
++  }
++
++  /** Ascending 0-based rank; lowest score ranks 0 (installed-typings semantics). */
++  async zRank(key: string, member: string): Promise<number | undefined> {
++    const idx = this.ascending(key).findIndex((e) => e.member === member);
++    return idx === -1 ? undefined : idx;
++  }
++
++  async zRange(
++    key: string,
++    start: number | string,
++    stop: number | string,
++    options?: { by: 'rank' | 'score' | 'lex'; reverse?: boolean; limit?: { offset: number; count: number } }
++  ): Promise<{ member: string; score: number }[]> {
++    let list = this.ascending(key);
++    if (!options || options.by === 'rank') {
++      // rank order: ascending by default; REV counts from the highest score.
++      if (options?.reverse) list = [...list].reverse();
++      const a = Number(start);
++      const b = Number(stop);
++      return list.slice(a, b + 1);
++    }
++    if (options.by === 'score') {
++      const parse = (b: number | string, inf: number): { v: number; ex: boolean } => {
++        if (typeof b === 'number') return { v: b, ex: false };
++        if (b === '-inf') return { v: Number.NEGATIVE_INFINITY, ex: false };
++        if (b === '+inf') return { v: Number.POSITIVE_INFINITY, ex: false };
++        // '(' prefix = exclusive (Redis range syntax); plain strings inclusive.
++        return b.startsWith('(') ? { v: Number(b.slice(1)), ex: true } : { v: Number(b), ex: false };
++      };
++      const lo = options.reverse ? parse(stop, -Infinity) : parse(start, -Infinity);
++      const hi = options.reverse ? parse(start, Infinity) : parse(stop, Infinity);
++      const inRange = (e: { member: string; score: number }): boolean =>
++        (lo.ex ? e.score > lo.v : e.score >= lo.v) && (hi.ex ? e.score < hi.v : e.score <= hi.v);
++      let matched = list.filter(inRange);
++      if (options.reverse) matched = matched.reverse(); // ties: reverse lex (Redis REV)
++      const lim = options.limit;
++      return lim ? matched.slice(lim.offset, lim.offset + lim.count) : matched;
++    }
++    throw new Error('fake: by-lex not implemented');
++  }
++}
++
++const CH = 'everest-height-v1';
++const DAY = '2026-11-30';
++
++test('competitionRanks: descending ordering with negative scores ranked correctly', () => {
++  const rows = competitionRanks([
++    { member: 't2_top', score: 99.5 },
++    { member: 't2_mid', score: 33 },
++    { member: 't2_neg1', score: -14.4 },
++    { member: 't2_neg2', score: -226 },
++  ]);
++  assert.deepEqual(
++    rows.map((r) => r.member),
++    ['t2_top', 't2_mid', 't2_neg1', 't2_neg2']
++  );
++  assert.deepEqual(
++    rows.map((r) => r.rank),
++    [1, 2, 3, 4]
++  ); // negative scores are valid and rank below positive ones
++});
++
++test('competitionRanks: unsorted input still ranks by score (descending contract)', () => {
++  // Guard: a malformed (ascending) slice must not silently produce wrong ranks.
++  const rows = competitionRanks([
++    { member: 't2_low', score: 10 },
++    { member: 't2_high', score: 90 },
++  ]);
++  assert.deepEqual(
++    rows.map((r) => r.rank),
++    [2, 1]
++  );
++});
++
++test('competitionRanks: equal scores share a rank (no invented tie-breaker)', () => {
++  const rows = competitionRanks([
++    { member: 't2_a', score: 100 },
++    { member: 't2_b', score: 100 },
++    { member: 't2_c', score: 95 },
++    { member: 't2_d', score: 95 },
++    { member: 't2_e', score: 10 },
++  ]);
++  assert.deepEqual(
++    rows.map((r) => r.rank),
++    [1, 1, 3, 3, 5]
++  ); // competition ranking: equal ranks, next distinct score skips
++});
++
++test('viewerCompetitionRank: tie-block end arithmetic', () => {
++  // [90, 100×11] ascending → the 90 sits at index 0 → rank 12.
++  assert.equal(viewerCompetitionRank(12, 0), 12);
++  // [50, 90a, 90b, 95, 100] → tie block ends at index 2 → rank 3.
++  assert.equal(viewerCompetitionRank(5, 2), 3);
++});
++
++test('fetchDailyLeaderboard: top-10 truncation keeps the ten highest scores', async () => {
++  const r = new FakeZsetRedis();
++  for (let i = 0; i < 23; i++) r.zAdd(leaderboardScoresKey(CH, DAY), { member: `t2_p${i}`, score: i });
++  const data = (await fetchDailyLeaderboard(r, CH, DAY, 't2_p0'))!;
++  assert.equal(data.total, 23);
++  assert.equal(data.top10.length, 10);
++  assert.equal(data.top10[0]!.member, 't2_p22'); // highest first
++  assert.deepEqual(
++    data.top10.map((e) => e.score),
++    [22, 21, 20, 19, 18, 17, 16, 15, 14, 13]
++  );
++  assert.deepEqual(
++    data.top10.map((e) => e.rank),
++    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
++  );
++});
++
++test('fetchDailyLeaderboard: negative scores sort to the bottom of the board', async () => {
++  const r = new FakeZsetRedis();
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_bad', score: -226 });
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_good', score: 42.5 });
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_worse', score: -484.3 });
++  const data = (await fetchDailyLeaderboard(r, CH, DAY, 't2_good'))!;
++  assert.deepEqual(
++    data.top10.map((e) => [e.member, e.rank] as const),
++    [
++      ['t2_good', 1],
++      ['t2_bad', 2],
++      ['t2_worse', 3],
++    ]
++  );
++});
++
++test('fetchDailyLeaderboard: equal scores share ranks on the real read path', async () => {
++  const r = new FakeZsetRedis();
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_a', score: 88 });
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_b', score: 88 });
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_c', score: 12 });
++  const data = (await fetchDailyLeaderboard(r, CH, DAY, 't2_c'))!;
++  assert.deepEqual(
++    data.top10.map((e) => e.rank),
++    [1, 1, 3]
++  );
++});
++
++test('fetchDailyLeaderboard: viewer inside the top 10 is flagged, no outside row', async () => {
++  const r = new FakeZsetRedis();
++  for (let i = 0; i < 6; i++) r.zAdd(leaderboardScoresKey(CH, DAY), { member: `t2_p${i}`, score: 100 - i });
++  const data = (await fetchDailyLeaderboard(r, CH, DAY, 't2_p3'))!;
++  assert.equal(data.viewerOutside, null);
++  const viewerRow = data.top10.find((e) => e.member === 't2_p3');
++  assert.ok(viewerRow);
++  assert.equal(viewerRow.rank, 4);
++});
++
++test('fetchDailyLeaderboard: viewer outside the top 10 gets their true rank', async () => {
++  const r = new FakeZsetRedis();
++  for (let i = 0; i < 14; i++) r.zAdd(leaderboardScoresKey(CH, DAY), { member: `t2_p${i}`, score: 200 - i });
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_viewer', score: 55 });
++  const data = (await fetchDailyLeaderboard(r, CH, DAY, 't2_viewer'))!;
++  assert.equal(data.total, 15);
++  assert.ok(data.viewerOutside);
++  assert.equal(data.viewerOutside.rank, 15); // 14 strictly higher
++  assert.equal(data.viewerOutside.score, 55);
++});
++
++test('fetchDailyLeaderboard: ties spanning the top-10 boundary rank consistently', async () => {
++  const r = new FakeZsetRedis();
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_top', score: 100 });
++  for (let i = 0; i < 11; i++) r.zAdd(leaderboardScoresKey(CH, DAY), { member: `t2_t${i}`, score: 50 });
++  // The viewer finalized too — tied with the eleven 50s. 't2_aaa' sorts
++  // lex-smallest, so the reverse-lex top-10 slice holds other tied members
++  // and the viewer sits outside the slice.
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_aaa', score: 50 });
++  const data = (await fetchDailyLeaderboard(r, CH, DAY, 't2_aaa'))!;
++  assert.equal(data.total, 13);
++  // t2_top ranks 1; every 50 ranks 2 — including members beyond the slice.
++  assert.deepEqual(data.top10.map((e) => e.rank), [1, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
++  assert.ok(data.viewerOutside);
++  assert.equal(data.viewerOutside.rank, 2); // same score ⇒ same rank, not position 13
++  assert.equal(data.viewerOutside.score, 50);
++});
++
++test('fetchDailyLeaderboard: exact UTC-day isolation — other days are invisible', async () => {
++  const r = new FakeZsetRedis();
++  r.zAdd(leaderboardScoresKey(CH, '2026-11-30'), { member: 't2_nov', score: 90 });
++  r.zAdd(leaderboardScoresKey(CH, '2027-01-03'), { member: 't2_jan', score: 40 });
++  const nov = (await fetchDailyLeaderboard(r, CH, '2026-11-30', 't2_nov'))!;
++  assert.equal(nov.total, 1);
++  assert.equal(nov.top10[0]!.member, 't2_nov');
++  const jan = (await fetchDailyLeaderboard(r, CH, '2027-01-03', 't2_jan'))!;
++  assert.equal(jan.total, 1);
++  assert.equal(jan.top10[0]!.member, 't2_jan');
++});
++
++test('fetchDailyLeaderboard: repeated challenge ids across 34-day cycles never combine', async () => {
++  const r = new FakeZsetRedis();
++  // 'everest-height-v1' recurs 2026-11-30 → 2027-01-03 (34 rotation days).
++  r.zAdd(leaderboardScoresKey(CH, '2026-11-30'), { member: 't2_first_cycle', score: 91 });
++  r.zAdd(leaderboardScoresKey(CH, '2027-01-03'), { member: 't2_second_cycle', score: 35 });
++  const second = (await fetchDailyLeaderboard(r, CH, '2027-01-03', 't2_second_cycle'))!;
++  assert.equal(second.total, 1); // the first cycle's score never leaks in
++  assert.equal(second.top10.length, 1);
++  assert.equal(second.top10[0]!.member, 't2_second_cycle');
++});
++
++test('fetchDailyLeaderboard: no submissions → empty board, viewer row absent', async () => {
++  const r = new FakeZsetRedis();
++  const data = (await fetchDailyLeaderboard(r, CH, DAY, 't2_anyone'))!;
++  assert.equal(data.total, 0);
++  assert.deepEqual(data.top10, []);
++  assert.equal(data.viewerOutside, null);
++});
++
++test('fetchDailyLeaderboard: viewer without an accepted submission has no row', async () => {
++  const r = new FakeZsetRedis();
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_other', score: 70 });
++  const data = (await fetchDailyLeaderboard(r, CH, DAY, 't2_not_submitted'))!;
++  assert.equal(data.total, 1);
++  assert.equal(data.viewerOutside, null);
++  assert.equal(data.top10.some((e) => e.isViewer ?? false), false);
++});
++
++test('fetchDailyLeaderboard: client without zset support reports unavailability (null)', async () => {
++  const r = {}; // e.g. the @devvit/test RedisMock — no sorted-set methods
++  const data = await fetchDailyLeaderboard(r, CH, DAY, 't2_x');
++  assert.equal(data, null);
++});
++
++test('resolveNames: resolution failures fall back per player, never reject', async () => {
++  const names = await resolveNames(['t2_ok', 't2_gone', 't2_throws'], async (id) => {
++    if (id === 't2_throws') throw new Error('reddit api down');
++    if (id === 't2_gone') return undefined; // suspended/deleted account
++    return { username: 'public_name' };
++  });
++  assert.equal(names.get('t2_ok'), 'public_name');
++  assert.equal(names.get('t2_gone'), null);
++  assert.equal(names.get('t2_throws'), null);
++});
++
++test('resolveNames: empty usernames are treated as unresolved', async () => {
++  const names = await resolveNames(['t2_blank'], async () => ({ username: '' }));
++  assert.equal(names.get('t2_blank'), null);
++});
++
++test('shapeLeaderboard: no Reddit user IDs and no answer values in the payload', async () => {
++  const r = new FakeZsetRedis();
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_visible', score: 99.9 });
++  r.zAdd(leaderboardScoresKey(CH, DAY), { member: 't2_hidden', score: -7.25 });
++  const data = (await fetchDailyLeaderboard(r, CH, DAY, 't2_hidden'))!;
++  const names = await resolveNames([...data.top10.map((e) => e.member)], async () => ({ username: 'someone' }));
++  const shaped = shapeLeaderboard(data, 't2_hidden', names);
++  const json = JSON.stringify(shaped);
++  assert.ok(!json.includes('t2_'), 'raw user IDs must never reach the client');
++  assert.ok(!json.toLowerCase().includes('answer'), 'no answer fields in the payload');
++  assert.ok(!json.includes('8848'), 'no answer values in the payload');
++  // The viewer's own row is flagged with the neutral fallback, not their ID.
++  assert.deepEqual(
++    shaped.entries.map((e) => e.isViewer),
++    [false, true]
++  );
++  assert.equal(shaped.viewer, null); // viewer is inside the top 10
++});
++
++test('shapeLeaderboard: fallback labels are neutral and position-stable', async () => {
++  const data = {
++    total: 3,
++    top10: [
++      { member: 't2_a', score: 10, rank: 1 },
++      { member: 't2_b', score: 5, rank: 2 },
++    ],
++    viewerOutside: { rank: 9, score: -30 },
++  };
++  const names = new Map([
++    ['t2_a', null],
++    ['t2_b', 'realname'],
++    ['t2_c', null],
++  ]);
++  const shaped = shapeLeaderboard(data, 't2_c', names);
++  assert.equal(shaped.entries[0]!.name, null);
++  assert.equal(shaped.entries[0]!.fallbackLabel, 'Player #1'); // unnamed non-viewer
++  assert.equal(shaped.entries[1]!.fallbackLabel, 'Player #2'); // rank-derived, stable
++  assert.equal(shaped.entries[1]!.name, 'realname'); // resolved public username
++  assert.equal(shaped.viewer!.fallbackLabel, 'You'); // the viewer's own row
++  assert.equal(shaped.viewer!.rank, 9);
++  assert.equal(shaped.viewer!.name, null);
++});
+diff --git a/src/server/leaderboard.ts b/src/server/leaderboard.ts
+new file mode 100644
+index 0000000..4b87ee2
+--- /dev/null
++++ b/src/server/leaderboard.ts
+@@ -0,0 +1,230 @@
++// Phase C — daily community leaderboard read model.
++//
++// DESIGN (all ranking authoritative on the server; the client receives a
++// privacy-shaped payload only — never Reddit user IDs, never answer values):
++//
++// DATA SOURCE: the day-scoped sorted set `challenge:{id}:scores:{day}`
++// (leaderboardScoresKey in store.ts), written exactly once per accepted
++// submission inside the atomic finalize transaction. The existing
++// challenge-id-scoped `challenge:{id}:scores` is deliberately NOT read here:
++// challenge ids recur every 34 rotation days while the keys live 35 days, so
++// that set mixes different UTC days' scores (disclosed limitation — see
++// store.ts). Equal-score ties carry no invented breaker: standard competition
++// ranking (equal scores share a rank; the rank equals 1 + the count of
++// strictly higher scores), mirroring the strictly-lower percentile convention
++// already approved in shared/community.ts.
++//
++// READ BUDGET: every Redis call below is bounded — zCard (a scalar), one
++// top-10 range (≤10 members), zScore (a scalar), a one-member tie-edge probe
++// and zRank (a scalar). No unbounded member scans.
++//
++// NAME RESOLUTION: stored Reddit user IDs are resolved server-side through
++// the documented Devvit Reddit API (`reddit.getUserById` — requires the
++// `reddit` permission in devvit.json, verified against the installed
++// @devvit/reddit 0.15.x typings where User exposes a public `username`).
++// Only the public username is read; failures degrade per player to a neutral
++// fallback label and never fail the board. Resolved names are not persisted,
++// so the user-data erasure surface is unchanged.
++
++import { leaderboardScoresKey } from './store.ts';
++
++/** How many players the board lists (the task's "top 10"). */
++export const LEADERBOARD_TOP = 10;
++
++/**
++ * Structural read surface for the leaderboard. The zset methods are optional
++ * for the same reason DailyStatsClient's are: the @devvit/test RedisMock does
++ * not model sorted sets, so the harness keeps working while the board reports
++ * unavailability instead of fabricating standings.
++ */
++export interface LeaderboardReadClient {
++  zCard?(key: string): Promise<number | unknown>;
++  zRange?(
++    key: string,
++    start: number | string,
++    stop: number | string,
++    options?: { by: 'rank' | 'score' | 'lex'; reverse?: boolean; limit?: { offset: number; count: number } }
++  ): Promise<{ member: string; score: number }[] | unknown>;
++  zScore?(key: string, member: string): Promise<number | null | undefined | unknown>;
++  zRank?(key: string, member: string): Promise<number | null | undefined | unknown>;
++}
++
++/** One scored member straight from Redis (member = the raw Reddit user ID). */
++export type ScoredMember = { member: string; score: number };
++
++/** A ranked row before name resolution (member still internal). */
++export type RankedMember = ScoredMember & { rank: number };
++
++/**
++ * PURE — competition ranks over an array of scored members: rank = 1 + the
++ * count of strictly higher scores IN THE ARRAY. Equal scores share a rank;
++ * the next distinct score skips (1, 1, 3) — factual position, no tie-breaker.
++ *
++ * EXACTNESS ON THE TOP-10 SLICE: every member strictly higher than a top-10
++ * member is itself inside the top 10, so counting within the slice equals
++ * counting within the full set — applying this function to the Redis top-10
++ * slice (a descending array) yields the same ranks as ranking the full set.
++ */
++export function competitionRanks(members: ScoredMember[]): RankedMember[] {
++  return members.map((entry) => ({
++    ...entry,
++    rank: 1 + members.filter((other) => other.score > entry.score).length,
++  }));
++}
++
++/**
++ * PURE — the viewer's competition rank from the tie-block edge. Redis orders
++ * equal scores by member; the probe returns the tie block's lex-GREATEST
++ * member (the block's LAST member in ascending order), whose ascending 0-based
++ * rank r₂ means every member with index ≤ r₂ has a score ≤ the viewer's — so
++ * the members with a strictly higher score number total − (r₂ + 1), and the
++ * competition rank is 1 + that count:
++ *     rank = total − r₂
++ * (equal scores share this rank; no tie-breaker invented).
++ */
++export function viewerCompetitionRank(total: number, tieBlockEndAscendingRank: number): number {
++  return total - tieBlockEndAscendingRank;
++}
++
++export type LeaderboardData = {
++  /** Total eligible players — members of this day's board. */
++  total: number;
++  /** The true top 10 in descending score order. */
++  top10: RankedMember[];
++  /** The viewer's own row when they finalized but sit outside the top 10. */
++  viewerOutside: { rank: number; score: number } | null;
++};
++
++/**
++ * BOUNDED, tie-exact read of one day's board (see the module header for the
++ * read budget). Returns null when the client cannot read sorted sets (harness
++ * mock) — callers surface that as "standings unavailable", never fake data.
++ *
++ * Viewer rank when outside the top 10 (all verified against the installed
++ * @devvit/redis 0.15.x typings; zRange options carry standard Redis 6.2
++ * ZRANGE BYSCORE/REV/LIMIT semantics):
++ *   1. zScore  → the viewer's score (undefined → not on this board).
++ *   2. zRange by score DESCENDING (reverse: true, min bound = their score,
++ *      limit 1) → the first member with score ≤ theirs in descending order,
++ *      i.e. the lex-GREATEST member of their equal-score block (the block's
++ *      last member in ascending order).
++ *   3. zRank of that member (ascending, 0-based, lowest score = rank 0)
++ *      → r₂, the block's end index → competition rank = total − r₂.
++ * Scores reach Redis through String(), whose shortest round-trip
++ * representation always re-parses to the identical IEEE-754 double — an
++ * inclusive bound matches the stored score exactly.
++ */
++export async function fetchDailyLeaderboard(
++  client: LeaderboardReadClient,
++  challengeId: string,
++  day: string,
++  viewerId: string
++): Promise<LeaderboardData | null> {
++  const key = leaderboardScoresKey(challengeId, day);
++  if (!client.zCard || !client.zRange || !client.zScore || !client.zRank) return null;
++
++  const card = await client.zCard(key);
++  const total = typeof card === 'number' ? card : Number(card);
++  if (!Number.isFinite(total) || total <= 0) {
++    return { total: 0, top10: [], viewerOutside: null };
++  }
++
++  const topRaw = await client.zRange(key, 0, LEADERBOARD_TOP - 1, { by: 'rank', reverse: true });
++  if (!Array.isArray(topRaw)) return null;
++  const top10 = competitionRanks(topRaw as ScoredMember[]);
++
++  const myRaw = await client.zScore(key, viewerId);
++  if (typeof myRaw !== 'number' || !Number.isFinite(myRaw)) {
++    return { total, top10, viewerOutside: null };
++  }
++
++  // Inside the top 10? Their row there carries isViewer — no extra reads.
++  if (top10.some((e) => e.member === viewerId)) {
++    return { total, top10, viewerOutside: null };
++  }
++
++  const edgeRaw = await client.zRange(key, String(myRaw), '-inf', {
++    by: 'score',
++    reverse: true,
++    limit: { offset: 0, count: 1 },
++  });
++  if (!Array.isArray(edgeRaw) || edgeRaw.length === 0) {
++    return { total, top10, viewerOutside: null }; // read hiccup — omit the row, never fake it
++  }
++  const edgeRankRaw = await client.zRank(key, edgeRaw[0]!.member);
++  if (typeof edgeRankRaw !== 'number') {
++    return { total, top10, viewerOutside: null };
++  }
++  return {
++    total,
++    top10,
++    viewerOutside: { rank: viewerCompetitionRank(total, edgeRankRaw), score: myRaw },
++  };
++}
++
++/**
++ * PURE — resolve stored Reddit user IDs to PUBLIC usernames. The resolver is
++ * injected (production wires reddit.getUserById); any failure — throw,
++ * undefined (suspended/deleted account), missing username — degrades to null
++ * for that player only and never rejects: one unresolvable account must not
++ * fail the board.
++ */
++export async function resolveNames(
++  members: string[],
++  getUserById: (id: string) => Promise<{ username?: string | undefined } | undefined>
++): Promise<Map<string, string | null>> {
++  const out = new Map<string, string | null>();
++  await Promise.all(
++    members.map(async (id) => {
++      try {
++        const user = await getUserById(id);
++        const name = typeof user?.username === 'string' && user.username.length > 0 ? user.username : null;
++        out.set(id, name);
++      } catch {
++        out.set(id, null);
++      }
++    })
++  );
++  return out;
++}
++
++/**
++ * PURE — build the client payload. Raw member IDs never leave this function:
++ * each row is {rank, name, score, isViewer} + a neutral fallbackLabel
++ * ('Player #<rank>' — position-derived, stable for a given board snapshot,
++ * and NOT a user ID or a derivation of one). The viewer's own fallback is
++ * simply 'You'.
++ */
++export function shapeLeaderboard(
++  data: LeaderboardData,
++  viewerId: string | null,
++  names: Map<string, string | null>
++): {
++  total: number;
++  entries: {
++    rank: number;
++    name: string | null;
++    fallbackLabel: string;
++    score: number;
++    isViewer: boolean;
++  }[];
++  viewer: { rank: number; name: string | null; fallbackLabel: string; score: number; isViewer: true } | null;
++} {
++  const row = (m: RankedMember): { rank: number; name: string | null; fallbackLabel: string; score: number; isViewer: boolean } => ({
++    rank: m.rank,
++    name: names.get(m.member) ?? null,
++    fallbackLabel: m.member === viewerId ? 'You' : `Player #${m.rank}`,
++    score: m.score,
++    isViewer: m.member === viewerId,
++  });
++  const viewerRow = data.viewerOutside
++    ? {
++        rank: data.viewerOutside.rank,
++        name: names.get(viewerId ?? '') ?? null,
++        fallbackLabel: 'You',
++        score: data.viewerOutside.score,
++        isViewer: true as const,
++      }
++    : null;
++  return { total: data.total, entries: data.top10.map(row), viewer: viewerRow };
++}
+diff --git a/src/server/routes/api.ts b/src/server/routes/api.ts
+index 3d76c94..cf524cf 100644
+--- a/src/server/routes/api.ts
++++ b/src/server/routes/api.ts
+@@ -1,9 +1,10 @@
+ import { Hono } from 'hono';
+-import { context, redis } from '@devvit/web/server';
++import { context, reddit, redis } from '@devvit/web/server';
+ import type {
+   DraftRequest,
+   DraftResponse,
+   ErrorResponse,
++  LeaderboardResponse,
+   ScoreRecord,
+   StateResponse,
+   SubmitRequest,
+@@ -14,6 +15,7 @@ import type { ChallengeDef } from '../challenge';
+ import { utcDayKey } from '../../shared/dayKey';
+ import { validateInterval } from '../scoring';
+ import { buildRecord } from '../record';
++import { fetchDailyLeaderboard, resolveNames, shapeLeaderboard } from '../leaderboard';
+ import {
+   getDailyStats,
+   getDraft,
+@@ -192,6 +194,12 @@ api.post('/submit', async (c) => {
+ 
+   // Idempotency fast path: if this user already finalized, return the stored
+   // authoritative record — never score again (SPEC AC-6/7).
++  //
++  // Phase C: the exact UTC challenge day comes from the post's own postData
++  // (the same server-derived stamp /api/state serves) — never from the
++  // client. It scopes the leaderboard entry written inside the finalize
++  // transaction and is stamped onto the persisted record for exact erasure.
++  const challengeDay = resolveChallengeDay(context.postData, challenge.id, utcDayKey());
+   try {
+     const prior = await getSubmission(redis, challenge.id, userId);
+     if (prior) {
+@@ -204,7 +212,7 @@ api.post('/submit', async (c) => {
+     }
+ 
+     const record = buildRecord(challenge, v.l, v.u, Date.now());
+-    const outcome = await submitEstimate(redis, challenge.id, userId, record);
++    const outcome = await submitEstimate(redis, challenge.id, userId, record, challengeDay);
+     if (outcome.status === 'duplicate') {
+       return c.json<SubmitResponse>({
+         type: 'submit',
+@@ -255,8 +263,12 @@ api.post('/erase', async (c) => {
+     );
+   }
+   const challenge = activeChallenge();
++  // Phase C — the board day is resolved from the post (and the stored
++  // record's own day stamp, inside eraseUser) so the caller's leaderboard
++  // entries are removed together with the rest of their data.
++  const challengeDay = resolveChallengeDay(context.postData, challenge.id, utcDayKey());
+   try {
+-    await eraseUser(redis, challenge.id, userId);
++    await eraseUser(redis, challenge.id, userId, challengeDay);
+     return c.json({ status: 'ok', erased: true });
+   } catch (error) {
+     console.error(`Erase failed for post ${postId}:`, error);
+@@ -266,3 +278,70 @@ api.post('/erase', async (c) => {
+     );
+   }
+ });
++
++/**
++ * Phase C — the DAILY COMMUNITY LEADERBOARD for this post's exact challenge
++ * day. Identity, challenge and day all come from the authenticated server
++ * context (never the query string — a client-supplied day or id would let a
++ * request probe arbitrary boards). Every ranking decision happens here: the
++ * client receives ranks, resolved public usernames (or neutral fallback
++ * labels) and scores only — Reddit user IDs and answer values never appear in
++ * the payload. A leaderboard read failure degrades to a structured error the
++ * client renders as its error state.
++ */
++api.get('/leaderboard', async (c) => {
++  const { postId, userId } = context;
++  if (!postId) {
++    return c.json<ErrorResponse>({ status: 'error', message: 'postId is required' }, 400);
++  }
++  if (!userId) {
++    return c.json<ErrorResponse>(
++      { status: 'error', message: 'sign in to Reddit to see the standings' },
++      401
++    );
++  }
++  const challenge = activeChallenge();
++  const challengeDay = resolveChallengeDay(context.postData, challenge.id, utcDayKey());
++  if (!challengeDay) {
++    // Legacy post whose challenge sits outside the rotation — there is no
++    // honest board to show, so none is invented.
++    return c.json<ErrorResponse>(
++      { status: 'error', message: 'no standings for this challenge' },
++      409
++    );
++  }
++  try {
++    const data = await fetchDailyLeaderboard(redis, challenge.id, challengeDay, userId);
++    if (!data) {
++      return c.json<ErrorResponse>(
++        { status: 'error', message: 'standings are unavailable right now' },
++        503
++      );
++    }
++    const memberIds = new Set<string>([...data.top10.map((e) => e.member)]);
++    if (data.viewerOutside) memberIds.add(userId);
++    // Board members are stored Reddit user IDs (t2_…); getUserById takes the
++    // T2 template-literal type, so non-t2 members (which the finalize path
++    // never writes) resolve to null and render as the neutral fallback.
++    const names = await resolveNames([...memberIds], (id) =>
++      id.startsWith('t2_') ? reddit.getUserById(id as `t2_${string}`) : Promise.resolve(undefined)
++    );
++    const shaped = shapeLeaderboard(data, userId, names);
++    console.log(
++      `[rangefinder:leaderboard] post=${postId} challenge=${challenge.id} day=${challengeDay} players=${shaped.total} viewerInTop10=${shaped.entries.some((e) => e.isViewer)}`
++    );
++    return c.json<LeaderboardResponse>({
++      type: 'leaderboard',
++      day: challengeDay,
++      total: shaped.total,
++      entries: shaped.entries,
++      viewer: shaped.viewer,
++    });
++  } catch (error) {
++    console.error(`Leaderboard read failed for post ${postId}:`, error);
++    return c.json<ErrorResponse>(
++      { status: 'error', message: 'standings are unavailable right now' },
++      503
++    );
++  }
++});
+diff --git a/src/server/store.test.ts b/src/server/store.test.ts
+index af9ca12..cba0a52 100644
+--- a/src/server/store.test.ts
++++ b/src/server/store.test.ts
+@@ -20,6 +20,7 @@ import {
+   eraseUser,
+   draftKey,
+   doneKey,
++  leaderboardScoresKey,
+   scoresKey,
+   subsKey,
+ } from './store.ts';
+@@ -648,3 +649,112 @@ test('percentile works with negative scores (exclusive bound parsing)', async ()
+   const worst = await getDailyStats(r, CH, 't2_m1');
+   assert.equal(worst.percentile, 0);
+ });
++
++// ---- Phase C: day-scoped leaderboard sorted set ----------------------------
++// The leaderboard key adds the EXACT UTC challenge day to the existing
++// challenge-id-scoped family: challenge ids recur every 34 rotation days and
++// outlive 35-day TTLs, so a board keyed by challenge id alone would mix
++// different days' scores. Written in the SAME atomic finalize transaction —
++// duplicates, retries and aborted transactions can never create entries.
++
++const DAY_A = '2026-11-30';
++const DAY_B = '2027-01-03'; // DAY_A + 34 days — the same challenge id recurs
++
++test('leaderboard ZSET: day-scoped entry written in the finalize transaction', async () => {
++  const r = new MockRedisWithZSets();
++  const outcome = await submitEstimate(r, CH, USER, makeRec(75, 1000), DAY_A);
++  assert.equal(outcome.status, 'stored');
++  const lb = r.zsets.get(leaderboardScoresKey(CH, DAY_A));
++  assert.ok(lb, 'day-scoped leaderboard key exists');
++  assert.equal(lb.get(USER), 75); // the exact server S, verbatim
++  assert.equal(r.expiries.get(leaderboardScoresKey(CH, DAY_A)), 35 * 24 * 3600);
++  // The approved stats ZSET is untouched and still written.
++  assert.equal(r.zsets.get(scoresKey(CH))!.get(USER), 75);
++  // The persisted record is stamped with the board day for exact erasure.
++  const stored = await getSubmission(r, CH, USER);
++  assert.equal(stored?.day, DAY_A);
++});
++
++test('leaderboard ZSET: no day resolved → no board write, submission still accepted', async () => {
++  const r = new MockRedisWithZSets();
++  const outcome = await submitEstimate(r, CH, USER, makeRec(75, 1000), null);
++  assert.equal(outcome.status, 'stored');
++  assert.equal(r.zsets.get(scoresKey(CH))!.get(USER), 75);
++  assert.equal([...r.zsets.keys()].filter((k) => k.includes(':scores:')).length, 0);
++  assert.equal((await getSubmission(r, CH, USER))?.day, undefined);
++});
++
++test('leaderboard ZSET: repeated finalization never creates a duplicate entry', async () => {
++  const r = new MockRedisWithZSets();
++  await submitEstimate(r, CH, USER, makeRec(75, 1000), DAY_A);
++  assert.equal(r.zAddCalls, 2); // stats ZSET + leaderboard ZSET, once each
++  const replay = await submitEstimate(r, CH, USER, makeRec(99, 9999), DAY_A);
++  assert.equal(replay.status, 'duplicate');
++  assert.equal(r.zAddCalls, 2); // one accepted submission → one ZADD per set
++  const lb = r.zsets.get(leaderboardScoresKey(CH, DAY_A))!;
++  assert.equal(lb.size, 1);
++  assert.equal(lb.get(USER), 75); // original score stands
++});
++
++test('leaderboard ZSET: aborted finalize applies no entry — atomic with acceptance', async () => {
++  const r = new MockRedisWithZSets();
++  const tx = await r.watch(doneKey(CH, USER));
++  await tx.get(doneKey(CH, USER));
++  const winner = await submitEstimate(r, CH, USER, makeRec(75, 1000), DAY_A);
++  assert.equal(winner.status, 'stored');
++  // The losing transaction queues a stale leaderboard zAdd — exec aborts.
++  await tx.multi();
++  await tx.zAdd?.(leaderboardScoresKey(CH, DAY_A), { member: USER, score: 1 });
++  await tx.set(doneKey(CH, USER), '9999');
++  await tx.exec();
++  assert.ok(r.log.includes('exec ABORT'), 'loser aborted');
++  assert.equal(r.zsets.get(leaderboardScoresKey(CH, DAY_A))!.size, 1);
++  assert.equal(r.zsets.get(leaderboardScoresKey(CH, DAY_A))!.get(USER), 75);
++});
++
++test('leaderboard ZSET: exact UTC-day isolation for the same challenge id', async () => {
++  const r = new MockRedisWithZSets();
++  await submitEstimate(r, CH, 't2_day_a', makeRec(80, 1000), DAY_A);
++  await submitEstimate(r, CH, 't2_day_b', makeRec(60, 1001), DAY_B);
++  const a = r.zsets.get(leaderboardScoresKey(CH, DAY_A))!;
++  const b = r.zsets.get(leaderboardScoresKey(CH, DAY_B))!;
++  assert.equal(a.size, 1);
++  assert.equal(b.size, 1);
++  assert.equal(a.get('t2_day_a'), 80);
++  assert.equal(b.get('t2_day_b'), 60);
++  assert.ok(!a.has('t2_day_b'));
++});
++
++test('leaderboard ZSET: repeated challenge ids across 34-day cycles never combine', async () => {
++  // 'everest-height-v1' recurs every 34 rotation days (2026-11-30 → 2027-01-03).
++  const r = new MockRedisWithZSets();
++  const first = 'everest-height-v1';
++  await submitEstimate(r, first, 't2_nov', makeRec(90, 1000), '2026-11-30');
++  await submitEstimate(r, first, 't2_jan', makeRec(40, 2000), DAY_B);
++  const nov = r.zsets.get(leaderboardScoresKey(first, '2026-11-30'))!;
++  const jan = r.zsets.get(leaderboardScoresKey(first, DAY_B))!;
++  assert.equal(nov.size, 1);
++  assert.equal(jan.size, 1);
++  assert.equal(nov.get('t2_nov'), 90);
++  assert.equal(jan.get('t2_jan'), 40);
++});
++
++test('eraseUser removes the day-scoped leaderboard entry (post day + record stamp)', async () => {
++  const r = new MockRedisWithZSets();
++  await submitEstimate(r, CH, USER, makeRec(75, 1000), DAY_A);
++  assert.equal(r.zsets.get(leaderboardScoresKey(CH, DAY_A))!.size, 1);
++  // Erase resolves the day from the post context AND the record's stamp —
++  // here they agree, so the single entry is removed.
++  await eraseUser(r, CH, USER, DAY_A);
++  assert.equal(r.zsets.get(leaderboardScoresKey(CH, DAY_A))!.has(USER), false);
++  assert.equal(r.zsets.get(scoresKey(CH))!.has(USER), false); // stats ZSET too
++});
++
++test('eraseUser still removes the entry when only the record stamp knows the day', async () => {
++  const r = new MockRedisWithZSets();
++  await submitEstimate(r, CH, USER, makeRec(75, 1000), DAY_B);
++  // A legacy replay context resolves a drifted day (DAY_A) — the record's
++  // own stamp pins the real board. zRem on the wrong day is a harmless no-op.
++  await eraseUser(r, CH, USER, DAY_A);
++  assert.equal(r.zsets.get(leaderboardScoresKey(CH, DAY_B))!.has(USER), false);
++});
+diff --git a/src/server/store.ts b/src/server/store.ts
+index 8b35082..68f52cd 100644
+--- a/src/server/store.ts
++++ b/src/server/store.ts
+@@ -37,6 +37,23 @@ export function scoresKey(challengeId: string): string {
+   return `challenge:${challengeId}:scores`;
+ }
+ 
++/**
++ * Phase C — DAILY LEADERBOARD sorted set: member = userId, score = the exact
++ * server S, scoped to the EXACT UTC challenge day AND the challenge id.
++ *
++ * WHY A NEW KEY (the disclosed limitation): challenge ids recur every 34
++ * rotation days (scheduledChallengeIdFor) while CHALLENGE_TTL_SECONDS is 35
++ * days, so two occurrences of the same challenge coexist in Redis. The
++ * existing `challenge:{id}:scores` (keyed by challenge id ONLY) therefore
++ * mixes different UTC days' scores and is UNSAFE as a daily leaderboard
++ * source — it keeps its approved stats purpose (players/percentile)
++ * untouched. The leaderboard reads THIS key instead, where one occurrence's
++ * scores can never leak into another occurrence's board.
++ */
++export function leaderboardScoresKey(challengeId: string, day: string): string {
++  return `challenge:${challengeId}:scores:${day}`;
++}
++
+ // ---------------------------------------------------------------------------
+ // Structural client interface — satisfied by @devvit/web/server's redis client
+ // and by the test mock. Write methods return unknown to stay compatible with
+@@ -115,6 +132,13 @@ export type SubmissionRecordJson = {
+   unit: string;
+   explanation: string;
+   at: number;
++  /**
++   * Phase C — the exact UTC challenge day the record was scored against
++   * (present on records finalized through the day-aware path). Erasure uses
++   * it to remove the caller's day-scoped leaderboard entry precisely, even
++   * if a legacy post's inferred day drifts to a later rotation occurrence.
++   */
++  day?: string;
+ };
+ 
+ export async function getDraft(
+@@ -172,17 +196,30 @@ export type SubmitOutcome =
+  * transaction write done + submission record + clear the draft. Returns
+  * 'duplicate' with the stored record when this user already finalized, so a
+  * retried or replayed request can never double-score.
++ *
++ * Phase C: `day` is the exact UTC challenge day the submission belongs to
++ * (server-derived from the post — never client-supplied). When present, the
++ * SAME transaction also writes the day-scoped leaderboard ZSET
++ * (`leaderboardScoresKey`) and the persisted record is stamped with `day` so
++ * erasure can target the caller's board entry precisely. The leaderboard
++ * write is atomic with acceptance — duplicates, retries and aborted
++ * transactions can never create leaderboard entries.
+  */
+ export async function submitEstimate(
+   client: RfRedisClient,
+   challengeId: string,
+   userId: string,
+   record: SubmissionRecordJson,
++  day?: string | null,
+   attempts = 3
+ ): Promise<SubmitOutcome> {
+   const done = doneKey(challengeId, userId);
+   const subs = subsKey(challengeId);
+   const draft = draftKey(challengeId, userId);
++  const lb = day ? leaderboardScoresKey(challengeId, day) : null;
++  // The persisted record carries the board day (additive field) for exact
++  // erasure; the in-memory record passed by the caller is never mutated.
++  const storedRecord: SubmissionRecordJson = day ? { ...record, day } : record;
+ 
+   for (let attempt = 0; attempt < attempts; attempt++) {
+     const tx = await client.watch(done);
+@@ -201,7 +238,7 @@ export async function submitEstimate(
+     await tx.multi();
+     await tx.set(done, String(record.at));
+     await tx.expire(done, CHALLENGE_TTL_SECONDS);
+-    await tx.hSet(subs, { [userId]: JSON.stringify(record) });
++    await tx.hSet(subs, { [userId]: JSON.stringify(storedRecord) });
+     await tx.expire(subs, CHALLENGE_TTL_SECONDS);
+     await tx.del(draft);
+     // Daily community stats: written in the SAME atomic transaction as the
+@@ -210,6 +247,19 @@ export async function submitEstimate(
+     if (tx.zAdd) {
+       await tx.zAdd(scoresKey(challengeId), { member: userId, score: record.S });
+       await tx.expire(scoresKey(challengeId), CHALLENGE_TTL_SECONDS);
++      // Phase C — the day-scoped leaderboard entry, same guarantees. One ZADD
++      // per accepted submission; ZADD overwrites the member, so even a
++      // hypothetical replay can never create a second entry.
++      if (lb) {
++        await tx.zAdd(lb, { member: userId, score: record.S });
++        await tx.expire(lb, CHALLENGE_TTL_SECONDS);
++      } else {
++        // No resolvable day (legacy post outside the rotation) — the
++        // submission itself is unaffected; there is simply no board to join.
++        console.warn(
++          `[rangefinder:leaderboard] challenge day could not be resolved for ${challengeId} — ${userId} not placed on a leaderboard (submission accepted)`
++        );
++      }
+     } else {
+       // Never silently skip: if this fires in production the SDK dropped or
+       // changed zAdd on TxClient — the submission itself is unaffected.
+@@ -271,13 +321,28 @@ export async function submitEstimate(
+ export async function eraseUser(
+   client: RfRedisClient,
+   challengeId: string,
+-  userId: string
++  userId: string,
++  day?: string | null
+ ): Promise<void> {
++  // Read the stored record BEFORE deleting it — its day stamp (written at
++  // finalize) identifies the caller's board entry precisely, even when a
++  // legacy post's inferred day drifts to a later rotation occurrence.
++  const record = await getSubmission(client, challengeId, userId);
+   await client.del(draftKey(challengeId, userId));
+   await client.del(doneKey(challengeId, userId));
+   await client.hDel(subsKey(challengeId), [userId]);
+   // Keep community stats honest after a self-service erase.
+   await client.zRem?.(scoresKey(challengeId), [userId]);
++  // Phase C — remove the caller's day-scoped leaderboard entries. The board
++  // day is resolved from the post context AND from the stored record's own
++  // day stamp; both targets are bounded (≤2) and deduplicated. zRem on an
++  // absent key/member is a no-op, so erasure stays idempotent.
++  const boardDays = new Set<string>();
++  if (day) boardDays.add(day);
++  if (record?.day) boardDays.add(record.day);
++  for (const d of boardDays) {
++    await client.zRem?.(leaderboardScoresKey(challengeId, d), [userId]);
++  }
+ }
+ 
+ /**
+diff --git a/src/shared/api.ts b/src/shared/api.ts
+index 38ea181..6428926 100644
+--- a/src/shared/api.ts
++++ b/src/shared/api.ts
+@@ -89,6 +89,42 @@ export type ErrorResponse = {
+   message: string;
+ };
+ 
++/**
++ * Phase C — daily community leaderboard (server-shaped; the client NEVER
++ * receives Reddit user IDs, only resolved public usernames or a neutral
++ * fallback label, and never any answer values).
++ */
++export type LeaderboardEntry = {
++  /** Competition rank (equal scores share a rank; no invented tie-breaker). */
++  rank: number;
++  /**
++   * Resolved public Reddit username; null when the account could not be
++   * resolved this read (render the entry's fallbackLabel instead).
++   */
++  name: string | null;
++  /** Neutral fallback label (e.g. 'Player #2') — stable per read, no IDs. */
++  fallbackLabel: string;
++  /** The exact server score (the approved daily total as implemented). */
++  score: number;
++  /** True when this row is the requesting player's own. */
++  isViewer: boolean;
++};
++
++export type LeaderboardResponse = {
++  type: 'leaderboard';
++  /** The exact UTC challenge day this board is scoped to ('YYYY-MM-DD'). */
++  day: string;
++  /** Total eligible players = accepted submissions on this day's board. */
++  total: number;
++  /** Top 10, highest score first; equal scores share a rank. */
++  entries: LeaderboardEntry[];
++  /**
++   * The requesting player's own row when they finalized on this board but sit
++   * outside the top 10 (inside the top 10 their entry carries isViewer).
++   */
++  viewer: LeaderboardEntry | null;
++};
++
+ /** Formats a positive quantity with ≤4 significant digits and thousands separators. */
+ export function formatQuantity(v: number): string {
+   const magnitude = Math.floor(Math.log10(Math.abs(v)));
+diff --git a/tools/ui-interaction-check.mjs b/tools/ui-interaction-check.mjs
+index 8236143..2c3f294 100644
+--- a/tools/ui-interaction-check.mjs
++++ b/tools/ui-interaction-check.mjs
+@@ -61,6 +61,20 @@ let server;
+ const PORT = 8898;
+ {
+   const everest = CHALLENGES['everest-height-v1'];
++  // Leaderboard FIXTURE (dev-only mock, never shipped): 14 named players plus
++  // the viewer outside the top 10, mixed positive/negative scores. Exercises
++  // the real client rendering only — server ranking logic is unit-tested.
++  const LB_ENTRIES = [];
++  const NAMES = [
++    'summit_seeker', 'wren_altitude', 'calibr8', 'fog_walker', 'brass_owl',
++    'tessellate', 'quiet_orbit', 'deltoid', 'apex_wren', 'meridian_kid',
++    'pole_to_pole', 'log_lark', 'vernier_vic', 'graphite_gus',
++  ];
++  NAMES.forEach((name, i) => {
++    LB_ENTRIES.push({ rank: i + 1, name, fallbackLabel: `Player #${i + 1}`, score: 92.5 - i * 7.3, isViewer: false });
++  });
++  const VIEWER_ROW = { rank: 15, name: null, fallbackLabel: 'You', score: -12.4, isViewer: true };
++  let finalizedRecord = null; // the mock session becomes stateful after a submit
+   server = createServer(async (req, res) => {
+     const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+     if (url.pathname === '/api/state') {
+@@ -70,12 +84,41 @@ const PORT = 8898;
+           type: 'state',
+           challenge: toPublic(everest),
+           loggedIn: true,
+-          submitted: false,
+-          result: null,
+-          draft: { l: Math.log10(1200), u: Math.log10(14500) },
++          submitted: finalizedRecord !== null,
++          result: finalizedRecord,
++          draft: finalizedRecord ? null : { l: Math.log10(1200), u: Math.log10(14500) },
+           day: '2026-11-30',
+           today: '2026-11-30',
+-          daily: { players: 3, percentile: null },
++          daily: finalizedRecord ? { players: 15, percentile: 7 } : { players: 3, percentile: null },
++        })
++      );
++      return;
++    }
++    if (url.pathname === '/api/submit') {
++      // Honest scoring through the REAL record builder — the mock only stands
++      // in for transport/identity.
++      const body = await new Promise((resolve) => {
++        let raw = '';
++        req.on('data', (c) => (raw += c));
++        req.on('end', () => {
++          try { resolve(JSON.parse(raw)); } catch { resolve({}); }
++        });
++      });
++      const record = buildRecord(everest, Number(body.l), Number(body.u), Date.now());
++      finalizedRecord = record;
++      res.writeHead(200, { 'Content-Type': 'application/json' });
++      res.end(JSON.stringify({ type: 'submit', result: record, alreadySubmitted: false }));
++      return;
++    }
++    if (url.pathname === '/api/leaderboard') {
++      res.writeHead(200, { 'Content-Type': 'application/json' });
++      res.end(
++        JSON.stringify({
++          type: 'leaderboard',
++          day: '2026-11-30',
++          total: 15,
++          entries: LB_ENTRIES.slice(0, 10), // the real server truncates to the top 10
++          viewer: VIEWER_ROW,
+         })
+       );
+       return;
+@@ -262,6 +305,73 @@ await new Promise((r) => setTimeout(r, 200));
+ const kbScroll = await page.evaluate(() => document.querySelector('.rf-app').scrollTop);
+ check('bug2: keyboard still scrolls (PageUp after click)', kbScroll < 280, `scrollTop=${kbScroll}`);
+ 
++// ---- PHASE C: daily community leaderboard ----------------------------------
++// Finalize through the mock's /api/submit (honest scoring via the real
++// record builder), then exercise the result screen's leaderboard overlay.
++const submitted = await page.evaluate(async () => {
++  const res = await fetch('/api/submit', {
++    method: 'POST',
++    headers: { 'Content-Type': 'application/json' },
++    body: JSON.stringify({ challengeId: 'everest-height-v1', l: Math.log10(1200), u: Math.log10(14500) }),
++  });
++  return res.ok;
++});
++check('lb: finalize reaches the result screen', submitted, `submit ok=${submitted}`);
++await page.reload({ waitUntil: 'networkidle0' });
++await new Promise((r) => setTimeout(r, 350));
++const lbButton = await page.evaluate(() => {
++  const btn = [...document.querySelectorAll('button')].find((b) => /leaderboard/i.test(b.textContent || ''));
++  return Boolean(btn);
++});
++check('lb: LEADERBOARD entry point on the result screen', lbButton);
++if (lbButton) {
++  await page.evaluate(() => {
++    [...document.querySelectorAll('button')].find((b) => /leaderboard/i.test(b.textContent || ''))?.click();
++  });
++  await new Promise((r) => setTimeout(r, 400));
++  const panel = await page.evaluate(() => {
++    const modal = document.querySelector('.rf-lb');
++    if (!modal) return { open: false };
++    const rows = [
++      ...document.querySelectorAll('.rf-lb-rows:not(.is-viewer-solo) .rf-lb-row'),
++    ];
++    const total = document.querySelector('.rf-lb-total')?.textContent ?? '';
++    const day = document.querySelector('.rf-lb-day')?.textContent ?? '';
++    const viewerRows = [...document.querySelectorAll('.rf-lb-row.is-viewer')];
++    const viewerRank = viewerRows[0]?.querySelector('.rf-lb-rank')?.textContent ?? '';
++    const medals = [...modal.querySelectorAll('.rf-lb-medal-1, .rf-lb-medal-2, .rf-lb-medal-3')].length;
++    const youChip = modal.querySelector('.rf-lb-you') !== null;
++    const anyT2 = modal.textContent?.includes('t2_') ?? false;
++    return { open: true, rowCount: rows.length, total, day, viewerRank, medals, youChip, anyT2,
++             firstScore: modal.querySelector('.rf-lb-row .rf-lb-score')?.textContent ?? '' };
++  });
++  check('lb: overlay opens with the modal panel', panel.open === true);
++  check('lb: heading stamps the challenge day', (panel.day ?? '').includes('NOV 30'), panel.day);
++  check('lb: top-10 rows render', panel.rowCount === 10, `rows=${panel.rowCount}`);
++  check('lb: podium medals on the first three ranks', panel.medals === 3, `medals=${panel.medals}`);
++  check('lb: total eligible players shown', (panel.total ?? '').includes('15'), panel.total);
++  check('lb: viewer outside top 10 shows their rank row', panel.viewerRank === '15' && panel.youChip, `rank=${panel.viewerRank}`);
++  check('lb: no raw Reddit user IDs in the panel', panel.anyT2 === false);
++  check('lb: scores render with one decimal', panel.firstScore === '92.5', panel.firstScore);
++  // 360 px viewport: the overlay must remain usable at the narrowest target.
++  await page.setViewport({ width: 360, height: 600 });
++  await new Promise((r) => setTimeout(r, 200));
++  const narrow = await page.evaluate(() => {
++    const modal = document.querySelector('.rf-lb');
++    if (!modal) return { open: false };
++    const r = modal.getBoundingClientRect();
++    const row = modal.querySelector('.rf-lb-row');
++    const fits = row ? row.scrollWidth <= row.clientWidth || row.querySelector('.rf-lb-name').scrollWidth <= row.querySelector('.rf-lb-name').clientWidth : false;
++    return { open: true, width: r.width, overflow: document.documentElement.scrollWidth > 360, nameClamped: fits };
++  });
++  check('lb: overlay fits the 360px viewport without horizontal overflow', narrow.open && !narrow.overflow, `panelWidth=${narrow.width}`);
++  // close back to the result screen
++  await page.evaluate(() => document.querySelector('.rf-modal-close')?.click());
++  await new Promise((r) => setTimeout(r, 200));
++  const closed = await page.evaluate(() => document.querySelector('.rf-lb') === null && document.querySelector('.rf-result') !== null);
++  check('lb: closing returns to the untouched result screen', closed);
++}
++
+ await browser.close();
+ if (server) server.close();
+ 
+-- 
+2.39.5
+
