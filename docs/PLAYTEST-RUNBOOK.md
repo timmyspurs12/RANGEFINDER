@@ -1,7 +1,10 @@
 # Rangefinder — Authenticated Reddit Playtest Runbook
 
-Commit under test: **`64025315916ed5c3f5e62ba5ca843e7c3368e28c`** (`6402531`) on
-`arena/24a0cc5a-rangefinder` · Runbook written: 2026-11-26 · corrected 2026-11-26
+Commit under test: **`a0671726192c778b82b12a08a3394bb0da6462b0`** (`a067172`) — correct
+as of the 2026-11-26 docs refresh; **re-check `git log -1` before relying on
+this line**, the branch moves and the deployed playtest version
+(user-stated: v0.0.3.20 on `r/rangefinder_daily_dev`) is what judges actually
+play. Runbook written: 2026-11-26 · corrected 2026-11-26
 (Stage 3.2.1 CLI verification, Stage 3.2.2 portable-source handoff)
 
 > **Scope:** validate the existing one-question vertical slice in Reddit. No new features.
