@@ -1,0 +1,313 @@
+From d8f43937e95e7f7cc883d7e3903621ed47de50a4 Mon Sep 17 00:00:00 2001
+From: timmyspurs12 <196032606+timmyspurs12@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 20:16:08 +0000
+Subject: [PATCH] =?UTF-8?q?feat(client):=20Phase=20F=20=E2=80=94=20compact?=
+ =?UTF-8?q?=20phone-height=20fit=20(verification=20round)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Requirement 1 — no-scroll fit at 360×640 / 390×700 / 430×760: the slider,
+all three readouts and the hold-to-lock control now sit above the nav bar
+at all three sizes (hold bottom 565/572/561 vs usable 576/636/696).
+Compression is spacing-only and scoped to (max-width: 480px) and
+(max-height: 800px); tall phones keep the Phase E scale:
+- identity header/title/date/question-card paddings tightened
+- the log-scale caption is dropped at these heights (the tick ruler under
+  the track carries the same anchors)
+- instrument geometry: rfd 96→70px (rail top 42→26, thumb 37→21), drum
+  block margin 22→8, ruler/counters/preview/shift margins trimmed
+- the collapsible how-to note moved BELOW the hold control (was above it
+  in ChallengeCard) so it can never push the CTA under the nav on any
+  viewport; explicit flex order for the CTA cluster (panel → shift →
+  HOLD → privacy → how-to; shift drops beneath the HOLD on compact heights)
+- preview row becomes a 3-cell grid with bottom-aligned numbers
+- touch targets untouched: hold stays 56px tall, the handle hit surface
+  spans the whole 70px .rfd block (≥44px), nudge buttons stay 32px
+Verified: hold-to-lock completes at 360×640 through the real submit flow
+(CAUGHT result rendered), 24/24 interaction checks, zero overflow.
+
+Requirement 2 — fonts verified in dist: 7 @font-face blocks (Instrument
+Serif 400; Geist 400/500/600; Geist Mono 400/500/600, latin subsets,
+7 woff2 ~108KB), all font-display: swap; stacks are metric-nearest
+(Georgia serif / Inter Tight+system-ui sans / JetBrains Mono+ui-monospace
+numerals); document.fonts confirms every face loads and titles/body/
+numerals resolve to the webfonts (no fallback rendering).
+
+Requirement 3 — before/after screenshot sets (challenge, result caught +
+missed, leaderboard top-10 / outside / empty / error at 360 and 1280)
+captured in artifacts/phaseF/before and artifacts/phaseF/after.
+
+Requirement 4 — no test was modified to fit layout; all checks pass as
+they stand (unit 142/142, spec 18/18, harness 8/8, interaction 24/24).
+One typecheck error surfaced from this round's own refactor (unused
+InfoIcon import after the how-to move) and was fixed in source.
+
+Co-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>
+---
+ src/client/components/ChallengeCard.tsx |  59 +++++------
+ src/client/game.tsx                     |  14 ++-
+ src/client/index.css                    | 132 ++++++++++++++++++++++++
+ 3 files changed, 169 insertions(+), 36 deletions(-)
+
+diff --git a/src/client/components/ChallengeCard.tsx b/src/client/components/ChallengeCard.tsx
+index 15be0a4..1c86dc6 100644
+--- a/src/client/components/ChallengeCard.tsx
++++ b/src/client/components/ChallengeCard.tsx
+@@ -10,7 +10,6 @@ import {
+   widthDecades,
+ } from '../../shared/preview';
+ import { useTweenedNumber } from '../anim';
+-import { InfoIcon } from './icons';
+ import { RangeDial } from './RangeDial';
+ 
+ type ChallengeCardProps = {
+@@ -269,42 +268,32 @@ export const ChallengeCard = ({
+           </span>
+         </div>
+ 
+-        <div className="rf-shift">
+-          <span className="rf-shift-label">Shift window</span>
+-          <div className="rf-shift-actions">
+-            <button
+-              type="button"
+-              className="rf-nudge"
+-              onClick={() => shiftWindow(-1)}
+-              disabled={shiftDisabled}
+-              aria-label="Shift the window left by 0.05 decades"
+-            >
+-              −0.05
+-            </button>
+-            <button
+-              type="button"
+-              className="rf-nudge"
+-              onClick={() => shiftWindow(1)}
+-              disabled={shiftDisabled}
+-              aria-label="Shift the window right by 0.05 decades"
+-            >
+-              +0.05
+-            </button>
+-          </div>
+-        </div>
+       </section>
+ 
+-      <details className="rf-hintbox">
+-        <summary>
+-          <InfoIcon size={15} />
+-          How the measurement works
+-        </summary>
+-        <p className="rf-howto">
+-          Drag the <b>lower</b> and <b>upper</b> handles (arrow keys fine-step, Shift jumps
+-          further), use the <b>±5%</b> fine controls, or tap a readout to type it. Wider windows
+-          are safer but score less; missing the truth scores <b>negative</b>.
+-        </p>
+-      </details>
++      <div className="rf-shift">
++        <span className="rf-shift-label">Shift window</span>
++        <div className="rf-shift-actions">
++          <button
++            type="button"
++            className="rf-nudge"
++            onClick={() => shiftWindow(-1)}
++            disabled={shiftDisabled}
++            aria-label="Shift the window left by 0.05 decades"
++          >
++            −0.05
++          </button>
++          <button
++            type="button"
++            className="rf-nudge"
++            onClick={() => shiftWindow(1)}
++            disabled={shiftDisabled}
++            aria-label="Shift the window right by 0.05 decades"
++          >
++            +0.05
++          </button>
++        </div>
++      </div>
++
+     </div>
+   );
+ };
+diff --git a/src/client/game.tsx b/src/client/game.tsx
+index a4b2581..c05a481 100644
+--- a/src/client/game.tsx
++++ b/src/client/game.tsx
+@@ -16,6 +16,7 @@ import { formatUtcDayLabel } from '../shared/dayKey';
+ import { BottomNav } from './components/BottomNav';
+ import { ChallengeCard } from './components/ChallengeCard';
+ import { IdentityHeader } from './components/IdentityHeader';
++import { InfoIcon } from './components/icons';
+ import { Leaderboard } from './components/Leaderboard';
+ import { ShareSheet } from './components/ShareSheet';
+ import { ResultReveal } from './components/ResultReveal';
+@@ -415,7 +416,7 @@ export const App = () => {
+       />
+       {mode.phase === 'failed' && mode.message ? (
+         <p
+-          className="rf-hint"
++          className="rf-hint rf-failed"
+           style={{ color: 'var(--rf-bad)', textAlign: 'center' }}
+           role="alert"
+         >
+@@ -464,6 +465,17 @@ export const App = () => {
+         </span>
+       </button>
+       <p className="rf-privacy-note">Answer stays hidden until reveal</p>
++      <details className="rf-hintbox">
++        <summary>
++          <InfoIcon size={15} />
++          How the measurement works
++        </summary>
++        <p className="rf-howto">
++          Drag the <b>lower</b> and <b>upper</b> handles (arrow keys fine-step, Shift jumps
++          further), use the <b>±5%</b> fine controls, or tap a readout to type it. Wider windows
++          are safer but score less; missing the truth scores <b>negative</b>.
++        </p>
++      </details>
+       {!mode.loggedIn ? (
+         <p className="rf-hint" style={{ textAlign: 'center' }}>
+           Sign in to Reddit to lock an estimate and record your result.
+diff --git a/src/client/index.css b/src/client/index.css
+index f292335..32ad10e 100644
+--- a/src/client/index.css
++++ b/src/client/index.css
+@@ -3180,3 +3180,135 @@ button.rf-nav-btn:focus-visible {
+     margin-top: 10px;
+   }
+ }
++
++/* ---- CTA cluster ordering (flex; ChallengeCard renders display:contents,
++   so its blocks are .rf-body flex items) ----
++   Default flow: question → panel → shift → HOLD → privacy → how-to. */
++.rf-body .rf-shift {
++  order: 2;
++}
++.rf-body > .rf-failed {
++  order: 2;
++}
++.rf-body > .rf-lock {
++  order: 3;
++}
++.rf-body > .rf-privacy-note {
++  order: 4;
++}
++.rf-body > .rf-hintbox {
++  order: 5;
++}
++.rf-body > .rf-hint {
++  order: 6;
++}
++.rf-body > .rf-nav {
++  order: 7;
++}
++
++/* ============ PHASE F — compact phone-height scale ============
++   Phone-width viewports with short heights (360×640 / 390×700 / 430×760):
++   the slider, all three readouts AND the hold-to-lock control must be
++   visible without scrolling. Compression is spacing-only: the hold button
++   keeps its 56px height and the handles keep their ≥44px hit surface
++   (the invisible inputs span the whole .rfd block). The collapsible
++   how-to note lives below the CTA (reachable by scroll), and the log-scale
++   caption is dropped on these heights — the tick ruler beneath the track
++   carries the same anchors. Tall phones keep the Phase E comfortable scale. */
++@media (max-width: 480px) and (max-height: 800px) {
++  .rf-app {
++    padding-top: 8px;
++  }
++  .rf-id {
++    padding: 0 0 4px;
++    gap: 8px;
++  }
++  .rf-id-avatar {
++    width: 32px;
++    height: 32px;
++    font-size: 12px;
++  }
++  .rf-screen-title {
++    margin: 0 0 2px;
++  }
++  .rf-screen-date {
++    margin-bottom: 6px;
++    padding-bottom: 5px;
++  }
++  .rf-qcard {
++    padding: 8px 12px 9px;
++  }
++  .rf-qcard-kick {
++    margin: 0 0 2px;
++  }
++  .rf-qcard .rf-q {
++    font-size: clamp(20px, 6vw, 24px);
++    line-height: 1.12;
++  }
++  .rf-qcard-scale {
++    display: none;
++  }
++  .rf-panel {
++    padding: 8px 10px;
++    gap: 2px;
++  }
++  .rfd {
++    height: 70px;
++    margin: 8px 4px 0;
++  }
++  .rf-rail {
++    top: 26px;
++  }
++  .rfd-thumb {
++    top: 21px;
++  }
++  .rf-rulerzone {
++    margin: 5px 4px 0;
++  }
++  .rf-counters {
++    margin: 6px 0 0;
++    gap: 6px;
++  }
++  .rf-counter {
++    padding: 6px 9px 6px;
++  }
++  .rf-c-val {
++    font-size: clamp(18px, 5.4vw, 24px);
++  }
++  .rf-c-nudges {
++    margin-top: 4px;
++  }
++  .rf-width-meter {
++    margin-top: 4px;
++  }
++  /* Risk/reward preview: one compact 3-cell row. Labels may wrap; numbers
++     bottom-align so the three values share a baseline. */
++  .rf-prev-row {
++    display: grid;
++    grid-template-columns: 1fr 1fr 1fr;
++    gap: 8px;
++    flex-wrap: nowrap;
++    align-items: stretch;
++  }
++  .rf-prev-cell,
++  .rf-prev-band {
++    display: flex;
++    flex-direction: column;
++    justify-content: flex-end;
++    gap: 2px;
++  }
++  .rf-prev-num {
++    font-size: 14px;
++  }
++  .rf-shift {
++    margin: 5px 4px 0;
++    padding: 5px 8px;
++  }
++  .rf-body .rf-shift {
++    order: 4;
++    margin: 8px 4px 0;
++  }
++  .rf-privacy-note {
++    margin: 4px 0 0;
++  }
++}
+-- 
+2.39.5
+
