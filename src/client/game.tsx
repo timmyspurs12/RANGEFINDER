@@ -200,22 +200,72 @@ export const App = () => {
     }
   }, [mode.challenge, mode.l, mode.u]);
   // Two-stage lock: a short press arms ("tap again to confirm"), a sustained
-  // ~550 ms hold locks immediately. Prevents accidental submissions.
+  // ~550 ms hold locks immediately. Prevents accidental submissions. The
+  // amber sweep across the button is presentation only — the hold duration
+  // and the arm/confirm flow are exactly as approved.
   const [daily, setDaily] = useState<StateResponse['daily']>(undefined);
   const [shareOpen, setShareOpen] = useState(false);
   const [lbOpen, setLbOpen] = useState(false);
   const [armed, setArmed] = useState(false);
+  const [holding, setHolding] = useState(false);
   const holdTimer = useRef<number | null>(null);
   const armTimer = useRef<number | null>(null);
   const HOLD_MS = 550;
+  const holdFillRef = useRef<HTMLSpanElement | null>(null);
+  const fillRaf = useRef<number | null>(null);
+  const reducedMotion = useRef(
+    typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
   const disarm = useCallback((): void => {
     setArmed(false);
     if (armTimer.current !== null) window.clearTimeout(armTimer.current);
+  }, []);
+  const stopFill = useCallback((easeBack: boolean): void => {
+    if (fillRaf.current !== null) {
+      window.cancelAnimationFrame(fillRaf.current);
+      fillRaf.current = null;
+    }
+    const el = holdFillRef.current;
+    if (!el) return;
+    if (reducedMotion.current) {
+      el.style.transition = 'none';
+      el.style.transform = 'scaleX(0)';
+      return;
+    }
+    if (easeBack) {
+      // Released early: the fill eases back instead of snapping.
+      el.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+      el.style.transform = 'scaleX(0)';
+    } else {
+      // Hold completed: seal the sweep, then let the loading state fade it.
+      el.style.transition = 'transform 120ms ease, opacity 200ms ease 140ms';
+      el.style.transform = 'scaleX(1)';
+    }
+  }, []);
+  const startFill = useCallback((): void => {
+    const el = holdFillRef.current;
+    if (!el) return;
+    el.style.transition = 'none';
+    el.style.opacity = '1';
+    const started = performance.now();
+    const step = (now: number): void => {
+      const t = Math.min(1, (now - started) / HOLD_MS);
+      if (holdFillRef.current) holdFillRef.current.style.transform = `scaleX(${t})`;
+      if (t < 1) {
+        fillRaf.current = window.requestAnimationFrame(step);
+      } else {
+        fillRaf.current = null;
+      }
+    };
+    fillRaf.current = window.requestAnimationFrame(step);
   }, []);
   useEffect(
     () => () => {
       if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
       if (armTimer.current !== null) window.clearTimeout(armTimer.current);
+      if (fillRaf.current !== null) window.cancelAnimationFrame(fillRaf.current);
     },
     []
   );
@@ -227,25 +277,31 @@ export const App = () => {
       return;
     }
     if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
+    setHolding(true);
+    startFill();
     holdTimer.current = window.setTimeout(() => {
       holdTimer.current = null;
+      stopFill(false);
+      setHolding(false);
       void submit();
     }, HOLD_MS);
-  }, [armed, disarm, mode.phase, submit]);
+  }, [armed, disarm, mode.phase, startFill, stopFill, submit]);
   const endPress = useCallback((): void => {
     if (holdTimer.current !== null) {
       // Released before the hold completed: arm for a confirm tap.
       window.clearTimeout(holdTimer.current);
       holdTimer.current = null;
+      stopFill(true);
+      setHolding(false);
       setArmed(true);
       if (armTimer.current !== null) window.clearTimeout(armTimer.current);
       armTimer.current = window.setTimeout(disarm, 4000);
     }
-  }, [disarm]);
+  }, [disarm, stopFill]);
 
   if (mode.phase === 'loading') {
     return (
-      <div className="rf-app rf-center">
+      <div className="rf-app rf-center" tabIndex={0}>
         <div className="rf-brand">RANGEFINDER</div>
         <div className="rf-kick">Sighting in…</div>
       </div>
@@ -289,7 +345,7 @@ export const App = () => {
 
   if (mode.phase === 'result' && mode.result) {
     return (
-      <div className="rf-app">
+      <div className="rf-app" tabIndex={0}>
         <div className="rf-body">
         {identity(
           <span className={`rf-status-chip ${mode.result.caught ? 'is-caught' : 'is-missed'}`}>
@@ -331,6 +387,7 @@ export const App = () => {
             viewerName={mode.viewerName}
             loggedIn={mode.loggedIn}
             hasResult
+            viewerScore={mode.result?.S ?? null}
             onClose={() => setLbOpen(false)}
           />
         ) : null}
@@ -340,7 +397,7 @@ export const App = () => {
   }
 
   return (
-    <div className="rf-app">
+    <div className="rf-app" tabIndex={0}>
       <div className="rf-body">
       {identity(
         mode.loggedIn ? (
@@ -366,7 +423,9 @@ export const App = () => {
         </p>
       ) : null}
       <button
-        className={`rf-btn${armed ? ' is-armed' : ''}`}
+        className={`rf-btn rf-lock${armed ? ' is-armed' : ''}${holding ? ' is-holding' : ''}${
+          mode.phase === 'submitting' ? ' is-loading' : ''
+        }`}
         style={{ marginTop: 'auto', width: '100%' }}
         disabled={mode.phase === 'submitting'}
         aria-live="polite"
@@ -386,18 +445,23 @@ export const App = () => {
           if (e.key === 'Enter' || e.key === ' ') endPress();
         }}
       >
-        {mode.phase === 'submitting' ? (
-          <>
-            <span className="rf-spin" aria-hidden="true" />
-            Locking…
-          </>
-        ) : armed ? (
-          '▸▸ Tap again to confirm'
-        ) : mode.phase === 'ready' ? (
-          'HOLD TO LOCK IN'
-        ) : (
-          'Lock estimate'
-        )}
+        <span className="rf-hold-fill" aria-hidden="true" ref={holdFillRef} />
+        <span className="rf-lock-label">
+          {mode.phase === 'submitting' ? (
+            <>
+              <span className="rf-spin" aria-hidden="true" />
+              Locking…
+            </>
+          ) : holding ? (
+            'Keep holding'
+          ) : armed ? (
+            'Tap again to confirm'
+          ) : mode.phase === 'ready' ? (
+            'HOLD TO LOCK IN'
+          ) : (
+            'Lock estimate'
+          )}
+        </span>
       </button>
       <p className="rf-privacy-note">Answer stays hidden until reveal</p>
       {!mode.loggedIn ? (
@@ -417,6 +481,7 @@ export const App = () => {
           viewerName={mode.viewerName}
           loggedIn={mode.loggedIn}
           hasResult={mode.result !== null}
+          viewerScore={mode.result?.S ?? null}
           onClose={() => setLbOpen(false)}
         />
       ) : null}

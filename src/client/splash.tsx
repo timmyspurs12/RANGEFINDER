@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import type { ChallengePublic, DateStamp, StateResponse } from '../shared/api';
 import { formatUtcDayLabel } from '../shared/dayKey';
 import { FieldManual } from './components/FieldManual';
+import { InfoIcon } from './components/icons';
 import { InstrumentPlate } from './components/InstrumentPlate';
 
 /**
@@ -66,7 +67,7 @@ export const Splash = () => {
   })();
 
   return (
-    <div className="rf-app rf-splash">
+    <div className="rf-app rf-splash" tabIndex={0}>
       {manualOpen ? <FieldManual onClose={() => setManualOpen(false)} /> : null}
 
       <div className="rf-body">
@@ -109,20 +110,26 @@ export const Splash = () => {
 
       <InstrumentPlate prompt={challenge?.prompt ?? ''} />
 
-      <div className="rf-scoring">
-        <b>Calculated precision rewards you.</b> Set the tightest window you believe contains the
-        truth: a narrow range collects the most points if it catches, a wide range is safe but
-        scores little — and missing the truth scores <b>negative</b>.
-      </div>
+      <details className="rf-hintbox rf-scoring-hint">
+        <summary>
+          <InfoIcon size={15} />
+          Calculated precision rewards you
+        </summary>
+        <p className="rf-scoring">
+          Set the tightest window you believe contains the truth: a narrow range collects the most
+          points if it catches, a wide range is safe but scores little — and missing the truth
+          scores <b>negative</b>.
+        </p>
+      </details>
 
       <div className="rf-splash-foot">
         <button
           className="rf-btn rf-splash-cta"
           onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}
         >
-          START MEASURING
+          Start measuring
         </button>
-        <button type="button" className="rf-btn-2" onClick={() => setManualOpen(true)}>
+        <button type="button" className="rf-quiet-link" onClick={() => setManualOpen(true)}>
           Field manual &amp; calibration rules
         </button>
         <div className="rf-footnote">

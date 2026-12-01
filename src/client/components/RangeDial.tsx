@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
+import { formatQuantity } from '../../shared/api';
 import { lowerInputClip, upperInputClip } from '../sliderGeometry';
 
 type RangeDialProps = {
@@ -150,7 +151,16 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
         style={{ ['--rf-minor' as string]: `${minorPct}%` }}
       >
         <div className="rf-dim" style={{ left: 0, width: `${pct(l)}%` }} />
-        <div className="rf-window" style={{ left: `${pct(l)}%`, width: `${pct(u) - pct(l)}%` }} />
+        <div
+          className="rf-window"
+          style={{
+            left: `${pct(l)}%`,
+            width: `${pct(u) - pct(l)}%`,
+            // Narrower windows glow harder (presentation only — the value is
+            // untouched): 0 at full-span, 1 at the minimum gap.
+            ['--rf-glow' as string]: `${Math.min(1, Math.max(0, 1 - (u - l) / span)).toFixed(3)}`,
+          }}
+        />
         <div className="rf-dim" style={{ left: `${pct(u)}%`, right: 0 }} />
         {decades.map((t) => (
           <span
@@ -164,12 +174,14 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
         aria-hidden="true"
         className={thumbCls('lower')}
         data-edge="L"
+        data-tip={`${formatQuantity(Math.pow(10, l))}`}
         style={{ left: `${pct(l)}%` }}
       />
       <span
         aria-hidden="true"
         className={thumbCls('upper')}
         data-edge="R"
+        data-tip={`${formatQuantity(Math.pow(10, u))}`}
         style={{ left: `${pct(u)}%` }}
       />
       <input

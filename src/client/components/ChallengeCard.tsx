@@ -9,6 +9,8 @@ import {
   precisionBand,
   widthDecades,
 } from '../../shared/preview';
+import { useTweenedNumber } from '../anim';
+import { InfoIcon } from './icons';
 import { RangeDial } from './RangeDial';
 
 type ChallengeCardProps = {
@@ -55,6 +57,13 @@ export const ChallengeCard = ({
   const ifOutside = missScorePreview(l, u, challenge.domain.b - challenge.domain.a);
   const minV = Math.pow(10, challenge.domain.a);
   const maxV = Math.pow(10, challenge.domain.b);
+
+  // Display tweens (Phase E): the readout numbers glide instead of jumping.
+  // Purely presentational — every decision (nudge/shift/typing/submit) reads
+  // the real l/u values, and screen readers get real values via labels.
+  const twLower = useTweenedNumber(lowerVal);
+  const twUpper = useTweenedNumber(upperVal);
+  const twWidth = useTweenedNumber(width);
 
   const decades: number[] = [];
   for (let t = Math.ceil(challenge.domain.a); t <= Math.floor(challenge.domain.b); t++) {
@@ -126,6 +135,7 @@ export const ChallengeCard = ({
     which: 'lower' | 'upper',
     label: string,
     value: number,
+    tweened: number,
     editId: string
   ): React.ReactElement =>
     editing === which ? (
@@ -150,7 +160,7 @@ export const ChallengeCard = ({
           }}
           onBlur={commitEdit}
         />
-        <span className="rf-c-unit">{challenge.unit} · Enter ✓ · Esc ✕</span>
+        <span className="rf-c-unit">{challenge.unit} · Enter saves · Esc cancels</span>
       </div>
     ) : (
       <div className="rf-counter">
@@ -161,10 +171,8 @@ export const ChallengeCard = ({
           disabled={disabled}
           aria-label={`${label} ${formatQuantity(value)} ${challenge.unit}. Tap to type an exact value.`}
         >
-          <span className="rf-c-lab">{label} ⌄</span>
-          <span className="rf-c-val" aria-live="polite">
-            {formatQuantity(value)}
-          </span>
+          <span className="rf-c-lab">{label}</span>
+          <span className="rf-c-val">{formatQuantity(tweened)}</span>
           <span className="rf-c-unit">{challenge.unit}</span>
         </button>
         <div className="rf-c-nudges">
@@ -203,7 +211,7 @@ export const ChallengeCard = ({
 
       {invalid !== null ? (
         <p id="rf-edit-err" className="rf-c-err" role="alert">
-          ✕ {invalid}
+          {invalid}
         </p>
       ) : null}
 
@@ -227,18 +235,24 @@ export const ChallengeCard = ({
         </div>
 
         <div className="rf-counters" aria-hidden="false">
-          {readout('lower', 'Lower', lowerVal, 'rf-edit-low')}
-          <div className="rf-c-joint" aria-hidden="true">
-            <i />
-            <i />
+          {readout('lower', 'Lower', lowerVal, twLower, 'rf-edit-low')}
+          {readout('upper', 'Upper', upperVal, twUpper, 'rf-edit-high')}
+          <div className="rf-counter is-width">
+            <span className="rf-c-lab">Interval width</span>
+            <span className="rf-c-val" aria-live="polite">
+              {twWidth.toFixed(2)}
+            </span>
+            <span className="rf-c-unit">decades</span>
+            <span className="rf-width-meter" aria-hidden="true">
+              <i
+                style={{
+                  // Fill ∝ window width: the meter shrinks as the window narrows.
+                  width: `${Math.min(100, Math.max(2, (twWidth / (challenge.domain.b - challenge.domain.a)) * 100)).toFixed(1)}%`,
+                }}
+              />
+            </span>
           </div>
-          {readout('upper', 'Upper', upperVal, 'rf-edit-high')}
         </div>
-
-        <p className="rf-width-chip" aria-live="polite">
-          <span>INTERVAL WIDTH</span>
-          <b>{width.toFixed(2)} dec</b>
-        </p>
 
         <div className="rf-prev-row">
           <span className="rf-prev-cell rf-prev-catch">
@@ -265,7 +279,7 @@ export const ChallengeCard = ({
               disabled={shiftDisabled}
               aria-label="Shift the window left by 0.05 decades"
             >
-              ◀ 0.05
+              −0.05
             </button>
             <button
               type="button"
@@ -274,17 +288,23 @@ export const ChallengeCard = ({
               disabled={shiftDisabled}
               aria-label="Shift the window right by 0.05 decades"
             >
-              0.05 ▶
+              +0.05
             </button>
           </div>
         </div>
       </section>
 
-      <p className="rf-howto">
-        Drag the <b>L</b> and <b>R</b> handles (arrow keys fine-step, Shift jumps further), use the{' '}
-        <b>±5%</b> fine controls, or tap a readout to type it. Wider windows are safer but score
-        less; missing the truth scores <b>negative</b>.
-      </p>
+      <details className="rf-hintbox">
+        <summary>
+          <InfoIcon size={15} />
+          How the measurement works
+        </summary>
+        <p className="rf-howto">
+          Drag the <b>lower</b> and <b>upper</b> handles (arrow keys fine-step, Shift jumps
+          further), use the <b>±5%</b> fine controls, or tap a readout to type it. Wider windows
+          are safer but score less; missing the truth scores <b>negative</b>.
+        </p>
+      </details>
     </div>
   );
 };

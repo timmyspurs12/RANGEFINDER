@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChallengePublic, DateStamp, ScoreRecord, StateResponse } from '../../shared/api';
 import { buildShareText } from '../../shared/shareText';
+import { CloseIcon } from './icons';
 import { formatUtcDayLabel } from '../../shared/dayKey';
 
 type ShareSheetProps = {
@@ -78,7 +79,7 @@ export const ShareSheet = ({ challenge, result, daily, dateStamp, onClose }: Sha
         <div className="rf-sheet-head">
           <span className="rf-sheet-title">Share — spoiler-free</span>
           <button type="button" className="rf-sheet-close" onClick={onClose} aria-label="Close">
-            ✕
+            <CloseIcon size={18} />
           </button>
         </div>
         <p className="rf-sheet-note">

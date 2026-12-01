@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { formatQuantity } from '../../shared/api';
 import type { ChallengePublic, ScoreRecord, StateResponse } from '../../shared/api';
 import { NEAR_MISS_DECADES } from '../../shared/tiers';
-import { TrophyIcon } from './icons';
+import { useCountUp } from '../anim';
+import { AlertIcon, CheckIcon, TrophyIcon } from './icons';
 
 type ResultRevealProps = {
   challenge: ChallengePublic;
@@ -60,6 +61,10 @@ export const ResultReveal = ({
     return () => cancelAnimationFrame(raf);
   }, []);
 
+  // Score count-up (Phase E): display-only tween from 0 to the server value
+  // over 900ms ease-out-expo; reduced motion renders the final value at once.
+  const displayScore = useCountUp(result.S, 900);
+
   const decades: number[] = [];
   for (let t = Math.ceil(challenge.domain.a); t <= Math.floor(challenge.domain.b); t++) {
     decades.push(t);
@@ -83,16 +88,26 @@ export const ResultReveal = ({
       <section className="rf-scorebox" aria-live="polite">
         <p className="rf-scorebox-label">YOUR SCORE</p>
         <p className={`rf-scorebox-num${result.S < 0 ? ' is-negative' : ''}`}>
-          {result.S.toFixed(1)}
+          {displayScore.toFixed(1)}
         </p>
         <p className="rf-scorebox-sub">
-          W {result.W.toFixed(3)} · R {span.toFixed(1)} decades
-          {alreadySubmitted ? ' · restored reading' : ''}
+          Window {result.W.toFixed(3)} · Range {span.toFixed(1)} decades
         </p>
+        {alreadySubmitted ? <span className="rf-restored-pill">restored reading</span> : null}
         {!result.caught && result.S < 0 ? (
           <p className="rf-flag">negative — the miss penalty outweighed your window</p>
         ) : null}
       </section>
+
+      <div className={`rf-verdict ${result.caught ? 'is-caught' : 'is-missed'}`} role="status">
+        <span className="rf-verdict-pill">
+          {result.caught ? <CheckIcon size={14} /> : <AlertIcon size={14} />}
+          {result.caught ? 'CAUGHT' : 'MISSED'}
+        </span>
+        <p className="rf-verdict-line">
+          {result.caught ? 'The answer sat inside your window' : 'The answer sat outside your window'}
+        </p>
+      </div>
 
       <section className="rf-compare" aria-label="Interval comparison with the revealed answer">
         <div className="rf-rail" aria-hidden="true">
@@ -117,6 +132,7 @@ export const ResultReveal = ({
           aria-hidden="true"
         >
           <i className="rf-bezel" />
+          <i className="rf-truth-label">ANSWER</i>
         </span>
         <div className="rf-ruler" aria-hidden="true">
           {decades.map((t) => (
@@ -156,30 +172,30 @@ export const ResultReveal = ({
             </>
           )}
         </p>
-        {daily && daily.players > 0 ? (
-          daily.percentile != null ? (
-            <p className="rf-daily">
-              Better than <b>{daily.percentile}%</b> of today’s {daily.players} players
-            </p>
-          ) : (
-            <p className="rf-daily">Be among the first today — {daily.players} playing so far</p>
-          )
+        {daily && daily.players > 0 && daily.percentile != null ? (
+          <p className="rf-daily">
+            Better than <b>{daily.percentile}%</b> of today’s {daily.players} players
+          </p>
         ) : null}
       </section>
 
-      <p className="rf-hint rf-explain">
-        {result.explanation}{' '}
-        <span className="rf-source">
+      <p className="rf-hint rf-explain">{result.explanation}</p>
+
+      {daily && daily.players > 0 && daily.percentile == null ? (
+        <p className="rf-daily-foot">Be among the first today — {daily.players} playing so far</p>
+      ) : null}
+
+      <div className="rf-result-foot">
+        <p className="rf-source">
           Source:{' '}
           <a href={challenge.source.url} target="_blank" rel="noreferrer">
             {challenge.source.name}
           </a>
-        </span>
-      </p>
-
-      <p className="rf-countdown" role="timer" aria-label="Time until the next challenge">
-        Next challenge in <b>{hh}:{mm}:{ss}</b> UTC
-      </p>
+        </p>
+        <p className="rf-countdown" role="timer" aria-label="Time until the next challenge">
+          Next challenge in <b>{hh}:{mm}:{ss}</b> UTC
+        </p>
+      </div>
 
       {onShare || onLeaderboard ? (
         <div className="rf-rv-actions">

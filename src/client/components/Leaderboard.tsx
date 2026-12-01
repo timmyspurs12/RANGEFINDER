@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ErrorResponse, LeaderboardEntry, LeaderboardResponse } from '../../shared/api';
 import { formatUtcDayLabel } from '../../shared/dayKey';
 import { BottomNav } from './BottomNav';
-import { CrownIcon, initialsFor, RetryIcon, UserCircleIcon } from './icons';
+import { CloseIcon, CrownIcon, initialsFor, RetryIcon, StarIcon, UserCircleIcon } from './icons';
 import { IdentityHeader } from './IdentityHeader';
 
 type LeaderboardProps = {
@@ -13,6 +13,12 @@ type LeaderboardProps = {
   loggedIn: boolean;
   /** A finalized result exists for the viewer (enables the result nav stage). */
   hasResult: boolean;
+  /**
+   * The viewer's own finalized score from /api/state (null when none). Used
+   * for honest fallbacks: the board never hides a submitted player, and an
+   * error state can still show their real score.
+   */
+  viewerScore: number | null | undefined;
 };
 
 type LoadState =
@@ -29,7 +35,7 @@ type LoadState =
  * No fabricated users, ranks or scores anywhere; raw Reddit user IDs never
  * reach this component.
  */
-export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: LeaderboardProps) => {
+export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult, viewerScore }: LeaderboardProps) => {
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLOListElement | null>(null);
   const pinnedRef = useRef<HTMLDivElement | null>(null);
@@ -44,7 +50,32 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      // Focus trap: Tab cycles inside the sheet, never into the dimmed page.
+      const panel = sheetRef.current;
+      if (!panel) return;
+      const focusables = [
+        ...panel.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])'
+        ),
+      ];
+      if (focusables.length === 0) return;
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || active === panel) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !panel.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -100,9 +131,26 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
   const data = state.status === 'ready' ? state.data : null;
   const viewerInList = data?.entries.some((e) => e.isViewer) ?? false;
   const viewerOutside = Boolean(data?.viewer) && !viewerInList;
+  // Real participant count (bug-3 fix): the server's total is authoritative,
+  // but a submitted player is never erased by a stale/empty board read — the
+  // count is the maximum of every real signal we hold (server total, actual
+  // rows, the viewer's own finalized score). No bracket placeholder, ever.
+  const count = Math.max(
+    data?.total ?? 0,
+    data?.entries.length ?? 0,
+    viewerScore != null ? 1 : 0
+  );
+  // A submitted player with an otherwise-empty list still gets their row
+  // (first row, YOU) — the empty state is only for truly zero submissions.
+  const fallbackViewerRow: LeaderboardEntry | null =
+    viewerScore != null && (data?.entries.length ?? 0) === 0 && !data?.viewer
+      ? { rank: 0, name: null, fallbackLabel: 'You', score: viewerScore, isViewer: true }
+      : null;
+  const hasBoard = data !== null && (data.entries.length > 0 || fallbackViewerRow !== null);
   // Layout C (podium + rows 4+) when the viewer is inside the top 10 or not
   // on the board at all; layout D (full list + pinned row) when outside.
-  const showPodium = data !== null && data.total > 0 && !viewerOutside;
+  const showPodium = hasBoard && !viewerOutside && (data?.entries.length ?? 0) >= 3;
+  const showRows = hasBoard;
   const dayLabel = data ? formatUtcDayLabel(Date.parse(`${data.day}T00:00:00Z`)) : null;
 
   /** MY POSITION — scrolls the list to the viewer's row / pulses the pinned row. */
@@ -130,22 +178,22 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
       <div className="rf-modal-backdrop" onClick={onClose} />
       <div className="rf-modal rf-lb" ref={sheetRef} tabIndex={-1}>
         <button type="button" className="rf-modal-close rf-lb-close" onClick={onClose} aria-label="Close the leaderboard">
-          ✕
+          <CloseIcon size={18} />
         </button>
 
         <IdentityHeader
           name={viewerName}
           loggedIn={loggedIn}
           chip={
-            data ? (
+            state.status === 'ready' ? (
               <span className="rf-players-chip">
-                <b>[{data.total}]</b> players
+                <b>{count}</b> {count === 1 ? 'player' : 'players'}
               </span>
             ) : null
           }
         />
 
-        <h1 className="rf-screen-title">LEADERBOARD</h1>
+        <h1 className="rf-lb-title">Leaderboard</h1>
         <p className="rf-screen-date">
           Today · UTC {dayLabel ?? '—'}
           <span className="rf-screen-rule" aria-hidden="true" />
@@ -153,6 +201,11 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
 
         {state.status === 'loading' ? (
           <div className="rf-lb-skeleton" aria-live="polite" aria-label="Loading the standings">
+            <div className="rf-lb-sk-podium" aria-hidden="true">
+              <span className="rf-lb-sk-circle" />
+              <span className="rf-lb-sk-circle is-big" />
+              <span className="rf-lb-sk-circle" />
+            </div>
             {Array.from({ length: 6 }, (_, i) => (
               <div className="rf-lb-sk-row" key={i} aria-hidden="true">
                 <span className="rf-lb-sk-rank" />
@@ -168,6 +221,11 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
           <div className="rf-lb-state" aria-live="polite">
             <p className="rf-lb-err-title">Can’t reach the leaderboard</p>
             <p className="rf-lb-sub">Check your connection and try again.</p>
+            {viewerScore != null ? (
+              <p className="rf-lb-mine">
+                Your latest reading scored <b>{fmtScore(viewerScore)}</b>
+              </p>
+            ) : null}
             <button
               type="button"
               className="rf-btn rf-lb-retry"
@@ -184,8 +242,11 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
           </div>
         ) : null}
 
-        {state.status === 'ready' && data !== null && data.total === 0 ? (
+        {state.status === 'ready' && !hasBoard ? (
           <div className="rf-lb-state" aria-live="polite">
+            <span className="rf-lb-state-icon" aria-hidden="true">
+              <StarIcon size={26} />
+            </span>
             <p className="rf-lb-err-title">No readings yet</p>
             <p className="rf-lb-sub">Be the first to submit today’s challenge.</p>
             <button type="button" className="rf-btn rf-lb-retry" onClick={onClose}>
@@ -194,7 +255,7 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
           </div>
         ) : null}
 
-        {data !== null && data.total > 0 ? (
+        {showRows ? (
           <>
             {showPodium ? (
               <button
@@ -217,13 +278,15 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
             ) : null}
 
             <ol className={`rf-lb-list${showPodium ? '' : ' is-full'}`} ref={listRef}>
-              {(showPodium ? data.entries.slice(3) : data.entries).map((e, i, arr) => (
-                <BoardRow
-                  key={`${e.rank}-${e.name ?? e.fallbackLabel}-${i}`}
-                  entry={e}
-                  tied={i > 0 && arr[i - 1]!.score === e.score}
-                />
-              ))}
+              {(showPodium ? data!.entries.slice(3) : data!.entries.length > 0 ? data!.entries : [fallbackViewerRow!]).map(
+                (e, i, arr) => (
+                  <BoardRow
+                    key={`${e.rank}-${e.name ?? e.fallbackLabel}-${i}`}
+                    entry={e}
+                    tied={e.rank > 0 && i > 0 && arr[i - 1]!.score === e.score && arr[i - 1]!.rank > 0}
+                  />
+                )
+              )}
             </ol>
 
             {data.viewer && viewerOutside ? (
@@ -240,8 +303,7 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
             ) : null}
 
             <p className="rf-lb-total">
-              <b>{data.total}</b> {data.total === 1 ? 'player' : 'players'} with locked readings
-              today
+              <b>{count}</b> {count === 1 ? 'player' : 'players'} with locked readings today
             </p>
             <p className="rf-lb-note">
               Daily total = the approved score of your locked reading. Equal scores share a rank;
@@ -263,7 +325,10 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
   );
 };
 
-/** Podium column — 1st centre (crown, orange), 2nd left (teal), 3rd right (blue). */
+/** Score formatting: one decimal, a typographic minus, never "-0.0". */
+const fmtScore = (s: number): string => s.toFixed(1).replace('-', '−');
+
+/** Podium column — 1st centre (crown, gold ring + one-time sheen), 2nd champagne, 3rd bronze. */
 const PodiumSpot = ({ entry, place }: { entry: LeaderboardEntry; place: number }) => {
   const placeClass = [' is-first', ' is-second', ' is-third'][place];
   const initials = entry.name ? initialsFor(entry.name) : null;
@@ -282,7 +347,7 @@ const PodiumSpot = ({ entry, place }: { entry: LeaderboardEntry; place: number }
         {initials ?? <UserCircleIcon size={22} />}
       </span>
       <span className="rf-pod-name">{entry.isViewer ? 'You' : entry.name ? `u/${entry.name}` : entry.fallbackLabel}</span>
-      <span className="rf-pod-score">{entry.score.toFixed(1)}</span>
+      <span className="rf-pod-score">{fmtScore(entry.score)}</span>
     </div>
   );
 };
@@ -304,13 +369,16 @@ const BoardRow = ({
         'rf-lb-row',
         entry.isViewer ? 'is-viewer' : '',
         pinned ? 'is-pinned' : '',
-        entry.rank <= 3 ? `rf-lb-medal-${entry.rank}` : '',
+        entry.rank > 0 && entry.rank <= 3 ? `rf-lb-medal-${entry.rank}` : '',
       ]
         .filter(Boolean)
         .join(' ')}
     >
-      <span className="rf-lb-rank" aria-label={`rank ${entry.rank}${tied ? ', tied' : ''}`}>
-        {tied ? `=${entry.rank}` : entry.rank}
+      <span
+        className="rf-lb-rank"
+        aria-label={entry.rank > 0 ? `rank ${entry.rank}${tied ? ', tied' : ''}` : 'rank pending'}
+      >
+        {entry.rank === 0 ? '—' : tied ? `=${entry.rank}` : entry.rank}
       </span>
       <span className={`rf-lb-avatar${initials ? '' : ' is-generic'}`} aria-hidden="true">
         {initials ?? <UserCircleIcon size={18} />}
@@ -329,7 +397,7 @@ const BoardRow = ({
         <span className="rf-lb-subline">aggregate score</span>
       </span>
       <span className={`rf-lb-score${entry.score < 0 ? ' is-negative' : ''}`}>
-        {entry.score.toFixed(1)}
+        {fmtScore(entry.score)}
       </span>
     </li>
   );

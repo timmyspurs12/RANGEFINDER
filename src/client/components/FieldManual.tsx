@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { CloseIcon } from './icons';
 
 type FieldManualProps = {
   onClose: () => void;
@@ -35,7 +36,7 @@ export const FieldManual = ({ onClose }: FieldManualProps) => {
         <div className="rf-modal-head">
           <span className="rf-modal-title">Field Manual</span>
           <button type="button" className="rf-modal-close" onClick={onClose} aria-label="Close">
-            ✕
+            <CloseIcon size={18} />
           </button>
         </div>
 

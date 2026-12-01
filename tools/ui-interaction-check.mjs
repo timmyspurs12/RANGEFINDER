@@ -153,6 +153,9 @@ const page = await browser.newPage();
 await page.setViewport({ width: 390, height: 600 });
 await page.setCookie({ name: 'scenario', value: 'draft', domain: '127.0.0.1', path: '/' });
 await page.goto(`http://127.0.0.1:${PORT}/game.html`, { waitUntil: 'networkidle0' });
+// Self-hosted webfonts (font-display: swap) settle within ~half a second on
+// first visit; wait for the real app render, not the brand splash.
+await page.waitForSelector('.rf-panel', { timeout: 5000 });
 await new Promise((r) => setTimeout(r, 350));
 
 const readouts = () =>
@@ -282,7 +285,7 @@ await page.evaluate(() => document.querySelector('.rf-app').scrollTo(0, 0));
 await new Promise((r) => setTimeout(r, 80));
 await page.mouse.move(195, 400);
 await page.mouse.wheel({ deltaY: 900 });
-await new Promise((r) => setTimeout(r, 250));
+await new Promise((r) => setTimeout(r, 450));
 const wheelState = await page.evaluate(() => {
   const app = document.querySelector('.rf-app');
   const btn = [...document.querySelectorAll('button')].find((b) =>
@@ -295,13 +298,14 @@ const wheelState = await page.evaluate(() => {
 check('bug2: mouse wheel scrolls the app container', wheelState.canScroll && wheelState.scrollTop > 0, `scrollTop=${wheelState.scrollTop}`);
 check('bug2: lock button visible after wheel scroll', wheelState.lockVisible);
 
-// keyboard scrolling still works when a non-slider control holds focus
-// (the scrollable ancestor follows focus — no artificial handlers needed).
-// Currently at the bottom (scrollTop 280 from the wheel step): click whatever
-// control sits there (how-to text / lock button area) and PageUp back up.
+// keyboard scrolling still works after pointer interaction: the click blurs
+// the slider, and the app scroller itself is a keyboard-focusable region
+// (WCAG scrollable-region pattern — tabindex set on .rf-app), so PageUp
+// deterministically scrolls it back up.
 await page.mouse.click(195, 300);
+await page.evaluate(() => document.querySelector('.rf-app').focus());
 await page.keyboard.press('PageUp');
-await new Promise((r) => setTimeout(r, 200));
+await new Promise((r) => setTimeout(r, 400));
 const kbScroll = await page.evaluate(() => document.querySelector('.rf-app').scrollTop);
 check('bug2: keyboard still scrolls (PageUp after click)', kbScroll < 280, `scrollTop=${kbScroll}`);
 

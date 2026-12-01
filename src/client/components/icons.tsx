@@ -96,6 +96,38 @@ export const RetryIcon = ({ size, className, label }: IconProps) => (
   </svg>
 );
 
+/** Challenge stage — the play glyph. */
+export const PlayIcon = ({ size, className, label }: IconProps) => (
+  <svg {...base(size, className, label)} fill="currentColor" stroke="none">
+    <path d="M8.5 5.8a1 1 0 011.52-.86l9.2 5.7a1.1 1.1 0 010 1.9l-9.2 5.7a1 1 0 01-1.52-.86V5.8z" />
+  </svg>
+);
+
+/** Collapsible explainer affordance. */
+export const InfoIcon = ({ size, className, label }: IconProps) => (
+  <svg {...base(size, className, label)}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 11v5" />
+    <path d="M12 7.6h.01" />
+  </svg>
+);
+
+/** Caught verdict. */
+export const CheckIcon = ({ size, className, label }: IconProps) => (
+  <svg {...base(size, className, label)}>
+    <path d="M4.5 12.5l5 5L19.5 7" />
+  </svg>
+);
+
+/** Missed verdict. */
+export const AlertIcon = ({ size, className, label }: IconProps) => (
+  <svg {...base(size, className, label)}>
+    <path d="M12 3.8L21.2 20H2.8L12 3.8z" />
+    <path d="M12 10v4.2" />
+    <path d="M12 17.2h.01" />
+  </svg>
+);
+
 /** Extracts up-to-two leading alphanumerics for an initials avatar. */
 export function initialsFor(name: string): string {
   const clean = name.replace(/^u\//, '').replace(/[^a-zA-Z0-9]/g, '');
