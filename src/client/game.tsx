@@ -16,6 +16,7 @@ import { formatUtcDayLabel } from '../shared/dayKey';
 import { BottomNav } from './components/BottomNav';
 import { ChallengeCard } from './components/ChallengeCard';
 import { IdentityHeader } from './components/IdentityHeader';
+import { InfoIcon } from './components/icons';
 import { Leaderboard } from './components/Leaderboard';
 import { ShareSheet } from './components/ShareSheet';
 import { ResultReveal } from './components/ResultReveal';
@@ -415,7 +416,7 @@ export const App = () => {
       />
       {mode.phase === 'failed' && mode.message ? (
         <p
-          className="rf-hint"
+          className="rf-hint rf-failed"
           style={{ color: 'var(--rf-bad)', textAlign: 'center' }}
           role="alert"
         >
@@ -464,6 +465,17 @@ export const App = () => {
         </span>
       </button>
       <p className="rf-privacy-note">Answer stays hidden until reveal</p>
+      <details className="rf-hintbox">
+        <summary>
+          <InfoIcon size={15} />
+          How the measurement works
+        </summary>
+        <p className="rf-howto">
+          Drag the <b>lower</b> and <b>upper</b> handles (arrow keys fine-step, Shift jumps
+          further), use the <b>±5%</b> fine controls, or tap a readout to type it. Wider windows
+          are safer but score less; missing the truth scores <b>negative</b>.
+        </p>
+      </details>
       {!mode.loggedIn ? (
         <p className="rf-hint" style={{ textAlign: 'center' }}>
           Sign in to Reddit to lock an estimate and record your result.

@@ -3180,3 +3180,135 @@ button.rf-nav-btn:focus-visible {
     margin-top: 10px;
   }
 }
+
+/* ---- CTA cluster ordering (flex; ChallengeCard renders display:contents,
+   so its blocks are .rf-body flex items) ----
+   Default flow: question → panel → shift → HOLD → privacy → how-to. */
+.rf-body .rf-shift {
+  order: 2;
+}
+.rf-body > .rf-failed {
+  order: 2;
+}
+.rf-body > .rf-lock {
+  order: 3;
+}
+.rf-body > .rf-privacy-note {
+  order: 4;
+}
+.rf-body > .rf-hintbox {
+  order: 5;
+}
+.rf-body > .rf-hint {
+  order: 6;
+}
+.rf-body > .rf-nav {
+  order: 7;
+}
+
+/* ============ PHASE F — compact phone-height scale ============
+   Phone-width viewports with short heights (360×640 / 390×700 / 430×760):
+   the slider, all three readouts AND the hold-to-lock control must be
+   visible without scrolling. Compression is spacing-only: the hold button
+   keeps its 56px height and the handles keep their ≥44px hit surface
+   (the invisible inputs span the whole .rfd block). The collapsible
+   how-to note lives below the CTA (reachable by scroll), and the log-scale
+   caption is dropped on these heights — the tick ruler beneath the track
+   carries the same anchors. Tall phones keep the Phase E comfortable scale. */
+@media (max-width: 480px) and (max-height: 800px) {
+  .rf-app {
+    padding-top: 8px;
+  }
+  .rf-id {
+    padding: 0 0 4px;
+    gap: 8px;
+  }
+  .rf-id-avatar {
+    width: 32px;
+    height: 32px;
+    font-size: 12px;
+  }
+  .rf-screen-title {
+    margin: 0 0 2px;
+  }
+  .rf-screen-date {
+    margin-bottom: 6px;
+    padding-bottom: 5px;
+  }
+  .rf-qcard {
+    padding: 8px 12px 9px;
+  }
+  .rf-qcard-kick {
+    margin: 0 0 2px;
+  }
+  .rf-qcard .rf-q {
+    font-size: clamp(20px, 6vw, 24px);
+    line-height: 1.12;
+  }
+  .rf-qcard-scale {
+    display: none;
+  }
+  .rf-panel {
+    padding: 8px 10px;
+    gap: 2px;
+  }
+  .rfd {
+    height: 70px;
+    margin: 8px 4px 0;
+  }
+  .rf-rail {
+    top: 26px;
+  }
+  .rfd-thumb {
+    top: 21px;
+  }
+  .rf-rulerzone {
+    margin: 5px 4px 0;
+  }
+  .rf-counters {
+    margin: 6px 0 0;
+    gap: 6px;
+  }
+  .rf-counter {
+    padding: 6px 9px 6px;
+  }
+  .rf-c-val {
+    font-size: clamp(18px, 5.4vw, 24px);
+  }
+  .rf-c-nudges {
+    margin-top: 4px;
+  }
+  .rf-width-meter {
+    margin-top: 4px;
+  }
+  /* Risk/reward preview: one compact 3-cell row. Labels may wrap; numbers
+     bottom-align so the three values share a baseline. */
+  .rf-prev-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+    flex-wrap: nowrap;
+    align-items: stretch;
+  }
+  .rf-prev-cell,
+  .rf-prev-band {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    gap: 2px;
+  }
+  .rf-prev-num {
+    font-size: 14px;
+  }
+  .rf-shift {
+    margin: 5px 4px 0;
+    padding: 5px 8px;
+  }
+  .rf-body .rf-shift {
+    order: 4;
+    margin: 8px 4px 0;
+  }
+  .rf-privacy-note {
+    margin: 4px 0 0;
+  }
+}

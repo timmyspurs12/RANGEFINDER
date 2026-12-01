@@ -10,7 +10,6 @@ import {
   widthDecades,
 } from '../../shared/preview';
 import { useTweenedNumber } from '../anim';
-import { InfoIcon } from './icons';
 import { RangeDial } from './RangeDial';
 
 type ChallengeCardProps = {
@@ -269,42 +268,32 @@ export const ChallengeCard = ({
           </span>
         </div>
 
-        <div className="rf-shift">
-          <span className="rf-shift-label">Shift window</span>
-          <div className="rf-shift-actions">
-            <button
-              type="button"
-              className="rf-nudge"
-              onClick={() => shiftWindow(-1)}
-              disabled={shiftDisabled}
-              aria-label="Shift the window left by 0.05 decades"
-            >
-              −0.05
-            </button>
-            <button
-              type="button"
-              className="rf-nudge"
-              onClick={() => shiftWindow(1)}
-              disabled={shiftDisabled}
-              aria-label="Shift the window right by 0.05 decades"
-            >
-              +0.05
-            </button>
-          </div>
-        </div>
       </section>
 
-      <details className="rf-hintbox">
-        <summary>
-          <InfoIcon size={15} />
-          How the measurement works
-        </summary>
-        <p className="rf-howto">
-          Drag the <b>lower</b> and <b>upper</b> handles (arrow keys fine-step, Shift jumps
-          further), use the <b>±5%</b> fine controls, or tap a readout to type it. Wider windows
-          are safer but score less; missing the truth scores <b>negative</b>.
-        </p>
-      </details>
+      <div className="rf-shift">
+        <span className="rf-shift-label">Shift window</span>
+        <div className="rf-shift-actions">
+          <button
+            type="button"
+            className="rf-nudge"
+            onClick={() => shiftWindow(-1)}
+            disabled={shiftDisabled}
+            aria-label="Shift the window left by 0.05 decades"
+          >
+            −0.05
+          </button>
+          <button
+            type="button"
+            className="rf-nudge"
+            onClick={() => shiftWindow(1)}
+            disabled={shiftDisabled}
+            aria-label="Shift the window right by 0.05 decades"
+          >
+            +0.05
+          </button>
+        </div>
+      </div>
+
     </div>
   );
 };
