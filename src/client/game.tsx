@@ -273,6 +273,7 @@ export const App = () => {
   if (mode.phase === 'result' && mode.result) {
     return (
       <div className="rf-app">
+        <div className="rf-body">
         {header}
         {staleNotice}
         <ResultReveal
@@ -296,12 +297,14 @@ export const App = () => {
             onClose={() => setShareOpen(false)}
           />
         ) : null}
+        </div>
       </div>
     );
   }
 
   return (
     <div className="rf-app">
+      <div className="rf-body">
       {header}
       {staleNotice}
       <ChallengeCard
@@ -360,6 +363,7 @@ export const App = () => {
           Sign in to Reddit to lock an estimate and record your result.
         </p>
       ) : null}
+      </div>
     </div>
   );
 };

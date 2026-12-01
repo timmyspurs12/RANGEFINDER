@@ -69,6 +69,7 @@ export const Splash = () => {
     <div className="rf-app rf-splash">
       {manualOpen ? <FieldManual onClose={() => setManualOpen(false)} /> : null}
 
+      <div className="rf-body">
       <header className="rf-nameplate">
         <span className="rf-brand">RANGEFINDER</span>
         <span className="rf-rule" aria-hidden="true" />
@@ -127,6 +128,7 @@ export const Splash = () => {
         <div className="rf-footnote">
           {username ? `Sighting in as ${username}` : 'You’re about to make an estimate'}
         </div>
+      </div>
       </div>
     </div>
   );

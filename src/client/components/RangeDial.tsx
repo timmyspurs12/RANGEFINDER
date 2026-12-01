@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
+import { lowerInputClip, upperInputClip } from '../sliderGeometry';
 
 type RangeDialProps = {
   /** Domain in log10 decades (permitted input bounds, from the challenge). */
@@ -43,6 +44,20 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
   const upperTick = logToTick(u, a);
   const span = b - a;
   const pct = (v: number): number => ((v - a) / span) * 100;
+
+  // Pointer routing (bug-1 fix): each invisible input is clip-pathed to its
+  // own side of the midpoint between the handles — clip-path clips
+  // HIT-TESTING too, so the lower input (earlier in DOM) finally receives
+  // pointerdowns near the lower handle. Pure geometry lives in
+  // ../sliderGeometry (unit-tested).
+  const lowerClip = useMemo(
+    () => lowerInputClip(((l - a) / span) * 100, ((u - a) / span) * 100),
+    [l, u, a, span]
+  );
+  const upperClip = useMemo(
+    () => upperInputClip(((l - a) / span) * 100, ((u - a) / span) * 100),
+    [l, u, a, span]
+  );
 
   const flashDecade = useCallback((decade: number | null): void => {
     if (decade === null) return;
@@ -185,7 +200,7 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
             coarseStep('lower', 1);
           }
         }}
-        style={{ zIndex: active === 'upper' ? 3 : 2 }}
+        style={{ clipPath: lowerClip }}
       />
       <input
         className="rfd-input"
@@ -215,7 +230,7 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
             coarseStep('upper', 1);
           }
         }}
-        style={{ zIndex: active === 'lower' ? 3 : 2 }}
+        style={{ clipPath: upperClip }}
       />
     </div>
   );
