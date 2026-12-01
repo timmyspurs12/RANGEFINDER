@@ -22,7 +22,37 @@ cost. You can't win by hedging to full scale — that's exactly par (0).
 The reveal drops the truth onto your slider like a surveyor's pin: where your
 window sat, how far the truth fell outside if it did, and the exact score —
 computed on the server, always. A spoiler-free share card lets you post your
-verdict without leaking the answer to late players.
+verdict without leaking the answer to late players. And every locked reading
+enters a **daily subreddit leaderboard**: one honest range a day, ranked for
+everyone to see.
+
+## How to play
+
+1. **Open a Rangefinder challenge post.** The splash shows today's question,
+   the permitted log-scale domain, and how many players are already surveying.
+   A link opens the **field manual** — the calibration rules and payoff
+   table — any time you want it.
+2. **Measure.** Move the two brass handles (drag, nudge ±5%, or arrow keys)
+   to net the answer. The live readout shows your interval width in powers of
+   ten, your precision tier, and the exact payoff: "+63.9 if you catch it,
+   −2.7 if you just miss". A shift window lets you slide the whole range
+   without widening it.
+3. **Hold to lock in.** The button needs a deliberate ~half-second hold —
+   release early and it asks you to tap again, so a slippery thumb can never
+   submit by accident. One reading per day: the server scores your range the
+   moment it locks.
+4. **The reveal.** The truth pin drops onto your slider, your verdict stamps
+   in (CAUGHT / MISSED), the score counts up — negative if you missed — and
+   the sourced explanation tells you *why* the answer is what it is. If enough
+   players have locked in, you also see what percentage of today's field you
+   beat.
+5. **Leaderboard.** Every locked reading is ranked on the daily board: the
+   top three get a podium, your own row is always pinned and highlighted, and
+   if you're outside the top ten you get your exact rank anyway. Come back
+   tomorrow — a UTC countdown shows when the next challenge drops.
+
+Your estimate is stored server-side: refresh the post and your result is
+restored; double-submitting returns your original result, never a new score.
 
 ## The scoring, in plain language
 
@@ -46,6 +76,26 @@ The exact rule, its properness analysis (including why clipping was rejected),
 and every golden test vector live in [`SPECIFICATION.md`](./SPECIFICATION.md)
 and [`spec/golden_vectors.json`](./spec/golden_vectors.json).
 
+## The daily leaderboard
+
+One reading per player per day, ranked by the approved score of that reading.
+The board is deliberately honest by construction:
+
+- **Daily total = the approved score of your locked reading** — no streaks,
+  no accumulation, nothing to farm. Equal scores share a rank; negative
+  scores are valid and ranked where they land.
+- **Top-three podium** with crown/medal treatment, followed by the rest of
+  the top ten; **your own row is always pinned and highlighted**, and if
+  you're outside the top ten you see your exact rank in the board's tail
+  view instead.
+- **Names resolve from Reddit** (u/ accounts); accounts that can't be
+  resolved render as "Player #N" rather than a fabricated handle. A badge
+  shows how many players have locked readings today, and the footer states
+  the ranking rules in plain language.
+- The percentile on your result card ("Better than 34% of today's players")
+  is **hidden until ≥10 real submissions exist** — small-sample statistics
+  are never shown.
+
 ## Security design: the server is the only authority
 
 - **The answer never ships to the client.** Challenge content lives in
@@ -62,18 +112,22 @@ and [`spec/golden_vectors.json`](./spec/golden_vectors.json).
   the pre-submission "+X pts" live preview — computed with the truth absent:
   width-only math, identical for every possible answer, and property-tested
   to equal the server's score exactly when there is a catch.)
+- **The leaderboard is server-built.** `/api/leaderboard` reads the day's
+  scores from the Redis sorted set and resolves display names server-side;
+  the client renders what it receives and can't inject ranks, scores, or
+  names.
 - **Identity comes only from the authenticated Devvit server context**
   (`context.userId`) — never from the request body.
 - **One submission per player, atomically.** Finalization runs in a Redis
   `WATCH`/`MULTI`/`EXEC` transaction on a per-user done key: concurrent
   double-submits race, exactly one commits, the loser gets the winner's
-  stored result. Retries and replays can never double-score or double-count
-  in the daily stats.
-- **Real data or no data.** Community numbers (players today, percentile)
-  come from a Redis sorted set written inside that same atomic transaction.
-  The percentile is hidden until ≥10 real submissions exist ("Be among the
-  first today"), ties count only strictly-lower scores, and failed stats
-  reads omit the numbers rather than fabricate them.
+  stored result. Retries and replays can never double-score, double-count in
+  the daily stats, or vote yourself up the leaderboard twice.
+- **Real data or no data.** Community numbers (players today, percentile,
+  leaderboard) come from a Redis sorted set written inside that same atomic
+  transaction. The percentile is hidden until ≥10 real submissions exist
+  ("Be among the first today"), ties count only strictly-lower scores, and
+  failed stats reads omit the numbers rather than fabricate them.
 
 ## What was tested
 
@@ -83,13 +137,13 @@ All green on the shipped commit; commands in [Development](#development).
 | --- | --- | --- |
 | Scoring math | 18 golden-vector cases incl. the historical ≈53.4 case, uncapped negatives, boundary rounds (`spec/scoring.test.cjs`) | 18/18 |
 | Scoring model proofs | executable reference model reproduces every spec number (`spec/scoring_model.cjs`) | pass |
-| Server units | store transactions (abort surfaces, duplicate replays, contention interleavings), record building, daily ZSET atomicity — incl. **aborted finalize applies no stats write**, **duplicate never double counts**, **tie-strict percentile**, **negative-score percentiles** | 48/48 |
-| Preview equality | 500-random-interval property test: live preview ≡ server score for any catch, |Δ| < 1e-12 | pass |
+| Unit suite | server + shared + client: store transactions (abort surfaces, duplicate replays, contention interleavings), record building, daily ZSET atomicity — incl. **aborted finalize applies no stats write**, **duplicate never double counts**, **tie-strict percentile**, **negative-score percentiles** — challenge rotation & content invariants, **leaderboard store**, **preview-equality property test** (500 random intervals: live preview ≡ server score for any catch, \|Δ\| < 1e-12), tiers, slider geometry, daily-post claim lifecycle | 142/142 |
 | Redis harness | official `@devvit/test` transactional harness against the live API routes | 8/8 |
+| Interaction checks | headless Chromium end-to-end: splash → measuring → hold-to-lock → reveal settles on the **exact** server score (negatives included) → leaderboard overlay renders top-10 + pinned viewer row; **reload-after-submit restores the result with a live countdown, never a fresh game**; **reduced-motion lands instantly with no shake** | 24/24 |
 | Bundle audit | 34-answer leak scan of the built client (value + assignment-shape matching) | pass |
-| Type/lint | TypeScript strict project build; eslint 10 flat config, zero warnings | 0 errors |
-| UI, headless Chromium | splash CTA fully visible at 320/400/719×545/desktop; armed confirmation; caught + missed reveals settle on the **exact** server score (negatives included); share text spoiler-free; **reload-after-submit restores the result with a live countdown, never a fresh game**; **reduced-motion lands instantly with no shake** | measured pass |
-| Screenshots | 400px + desktop sets for splash, tutorial, measuring, armed, caught reveal, missed reveal, share sheet — committed under [`docs/screenshots/`](./screenshots) | committed |
+| Type/lint | TypeScript strict project build; eslint flat config, zero warnings | 0 errors |
+| Compact fit | slider, readouts, and hold-to-lock measured to fit phone-height viewports (360×640-class) with margin, three consecutive instrumented rounds | pass |
+| Screenshots | 400px + desktop sets: splash, measuring, caught result, missed result, leaderboard (top-10 and outside) — committed under [`docs/screenshots/`](./docs/screenshots) | committed |
 
 ### Verification honesty (read before trusting any claim here)
 
@@ -105,23 +159,6 @@ All green on the shipped commit; commands in [Development](#development).
   Redis has been verified, and no claim of live verification should be read
   into any statement above.
 
-## How to play
-
-1. Open a Rangefinder challenge post.
-2. Watch the ~6s ghost-hand tutorial (skippable): narrow = high reward but
-   risky, wide = safe but scores little.
-3. Move the two brass handles (drag, tap-to-type, or arrow keys — Shift for
-   coarse steps) to net the answer. The live preview shows your window's
-   width in powers of ten and "If you catch it: +X pts".
-4. **Hold to lock** (or tap twice to confirm). The server scores your range.
-5. The reveal drops the truth pin, stamps your verdict (screen-shake on a
-   catch), counts your score up on the gauge, and shows the sourced
-   explanation. Share the spoiler-free card; come back tomorrow — a UTC
-   countdown shows when the next challenge drops.
-
-Your estimate is stored server-side: refresh the post and your result is
-restored; double-submitting returns your original result, never a new score.
-
 ## Development
 
 Requires Node ≥ 22.12 (the Devvit backend runtime is Node 22); the current
@@ -131,16 +168,35 @@ official quickstart recommends Node 24.18+. The pinned CLI (`@devvit/cli`
 ```bash
 npm install
 npm run build         # vite client build (dist/client)
-npm test              # unit + spec + harness + bundle audit (build first!)
+npm run test:unit     # 142 unit tests (server + shared + client)
+npm run test:spec     # 18 golden-vector scoring cases
+npm run test:harness  # 8 @devvit/test harness cases
+npm run audit:bundle  # answer-leak scan of dist/client (build first!)
+npm test              # all of the above in sequence
 npm run lint          # eslint
 npm run typecheck     # tsc --build
-npm run audit:bundle  # answer-leak scan of dist/client
+node tools/ui-interaction-check.mjs   # 24 headless-browser interaction checks (build first!)
 ```
 
-Playtest on Reddit (dev machine only; publishing is out of scope for this
-repo): `npx devvit upload`, then `npx devvit playtest <sub>`. The full
-step-by-step, the debug-log checklist, and the results record template are in
-[`docs/PLAYTEST-RUNBOOK.md`](./docs/PLAYTEST-RUNBOOK.md).
+Webfonts (Instrument Serif, Geist, Geist Mono) are self-hosted via
+`@fontsource` npm packages — no runtime CDN requests.
+
+### Playtesting on Reddit
+
+The app is on Reddit's Developer Platform as **`rangefinder-daily`**
+(`devvit.json`). For the hackathon it runs in playtest mode — a private
+install on a dedicated test subreddit, `r/rangefinder_daily_dev` (under 200
+members, the platform's playtest ceiling), where judges and playtesters can
+play the real thing end-to-end: challenge post → lock in → reveal →
+leaderboard.
+
+```bash
+npx devvit upload    # once: registers the app + first version
+npx devvit playtest r/rangefinder_daily_dev
+```
+
+The full step-by-step, the debug-log checklist, and the results record
+template are in [`docs/PLAYTEST-RUNBOOK.md`](./docs/PLAYTEST-RUNBOOK.md).
 
 ### Daily posting: duplicate safety over availability
 
@@ -184,9 +240,10 @@ Magna Carta, the iPhone), populations (Australia, Canada, Nigeria, the US
 censuses), distances (the Thames, the Great Wall, the marathon), and pinned
 historical prices (Model T, original PlayStation, original iPhone). Every
 answer is a fixed public figure with a named source; volatile quantities are
-deliberately excluded.
+deliberately excluded. Each challenge also carries a sourced context line —
+the story behind the number — shown only after you've locked in.
 
-## Architecture (vertical slice)
+## Architecture
 
 - `src/shared/scoring.ts` — the approved formula `S = 100·(1 − W/R)`, pure
   and golden-tested against `spec/golden_vectors.json` (single source for
@@ -199,25 +256,33 @@ deliberately excluded.
 - `src/server/store.ts` — Redis persistence; per-user watched transaction for
   the one-submission guarantee; idempotent finalization; 48 h drafts; daily
   scores ZSET written in the same atomic commit.
+- `src/server/leaderboard.ts` — daily leaderboard store: top-10 with shared
+  ranks, viewer-row placement, Reddit name resolution with "Player #N"
+  fallback, exact-rank tail view.
 - `src/server/routes/api.ts` — `/api/state`, `/api/draft`, `/api/submit`,
-  `/api/erase` (authenticated via Devvit server context; identity never
-  accepted from the client).
+  `/api/leaderboard`, `/api/erase` (authenticated via Devvit server context;
+  identity never accepted from the client).
+- `src/server/dailyPost.ts` — idempotent daily-post claim lifecycle shared by
+  cron, moderator menu, and install (see above).
 - `src/client` — React 19 + Vite; log-scale dual-handle slider; splash →
-  measuring → reveal flow with the two-stage lock confirmation.
+  measuring → reveal flow with the hold-to-lock confirmation; bottom-tab
+  navigation (Play / Result / Leaderboard) after submission; on-demand field
+  manual; result screen with server-authoritative numbers only.
 
 ### Your data
 
 `POST /api/erase` (Devvit has no user-account-deletion trigger; this is the
 documented self-service path) removes your draft, your lock marker, your
-submission record, **and your entry in the daily community stats** for the
-current challenge. Other participants' records are unaffected. After erasing
-you may play again as a fresh participant.
+submission record, **and your entry in the daily community stats — including
+the leaderboard —** for the current challenge. Other participants' records
+are unaffected. After erasing you may play again as a fresh participant.
 
-Community features beyond the daily count and percentile (streaks,
-leaderboards, crowd calibration, score distribution) are specified as
-contracts-only proposals in
-[`docs/community-proposal.md`](./docs/community-proposal.md) — designed, not
-built; they will ship with real data or not at all.
+### Roadmap
+
+The leaderboard shipped; the rest of the community layer (streaks, crowd
+calibration, score distributions across players) stays specified as
+contracts-only proposals in [`docs/community-proposal.md`](./docs/community-proposal.md)
+until it can be built with real data or not at all.
 
 ## License
 
