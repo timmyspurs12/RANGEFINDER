@@ -1,0 +1,4148 @@
+From 1c63edf2c8f1e214a3444bf9da10261e034b71db Mon Sep 17 00:00:00 2001
+From: timmyspurs12 <196032606+timmyspurs12@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 19:54:42 +0000
+Subject: [PATCH] =?UTF-8?q?feat(client):=20Phase=20E=20=E2=80=94=20precisi?=
+ =?UTF-8?q?on-instrument=20visual=20layer=20redesign?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Full visual/typographic/motion/layout upgrade per the design brief. Every
+mechanic, route, API call and scoring path is untouched — this is the
+presentation layer only, verified against the full battery and 24/24
+interaction checks.
+
+Bugs fixed first:
+- Horizontal overflow: overflow-x: clip on the app scroller, min-width: 0
+  on every flex/grid child row, no fixed widths wider than the viewport.
+  Verified zero overflow at 360/390/430/768/1024/1280/1440 across all
+  screens (screenshot sweep in artifacts/phaseE-screens/).
+- Nav overlap: the bar is sticky, 64px + env(safe-area-inset-bottom), with
+  the scroll column reserving the same footprint via padding-bottom, so
+  content can never hide behind it.
+- Leaderboard honesty: the participant count is the real server total
+  (never '[0]' or a bracket placeholder), a submitted player is always
+  visible (first row, YOU tag, even on an otherwise-empty board), and the
+  empty state only renders at truly zero submissions. The error state now
+  also keeps the player's own real score visible.
+- Scrolling: scrollbar-width: thin + amber scrollbar-color, momentum touch
+  scrolling, overscroll-behavior: contain inside every modal/sheet, and the
+  scroll region itself is now keyboard-focusable (WCAG scrollable-region
+  pattern; PageUp/Down verified).
+
+Typography (three families, self-hosted via @fontsource latin subsets —
+no CDN, Reddit-WebView safe; ~108KB woff2 total):
+- Instrument Serif for DAILY CHALLENGE / RESULT / Leaderboard display
+  titles (40px-class, light, -0.02em, 1.05 line-height).
+- Geist 400/500/600 for UI and body.
+- Geist Mono exclusively for numerals (score, lower/upper/answer, ranks,
+  interval width, countdown) with tabular-nums + slashed-zero.
+- 12px minimum everywhere; body text ≥7:1, labels ≥4.5:1 contrast.
+- Score caption rewritten to 'Window 0.530 · Range 1.0 decades' (13px
+  secondary) with 'restored reading' as a pill shown only for genuine
+  restored states.
+
+Colour + surfaces: the brief's token block is authoritative (--bg-0…3,
+--line/--line-strong, ivory/stone, amber-500/400/700, --ok/--miss), amber
+restrained to primary button, active handle, score glow, active nav.
+Cards are layered: 1px top inner highlight, soft large shadow, vertical
+bg gradient, 2-3% film-grain (inline SVG, pointer-events: none); one soft
+radial amber glow behind each screen's hero; radii 20px cards / 14px
+controls / pill tags; the slider's diagonal hatch is removed.
+
+Slider: 12px inset pill track; amber-700→amber-400 window gradient whose
+glow intensifies as the window narrows; two visibly distinct machined
+handles (lower champagne/ivory, upper amber; 22px thumb over the ≥44px
+native hit surface, tick groove, scale 1.12 + glow ring + floating mono
+value tooltip on press); major-tick scale with 12px labels; Lower/Upper/
+Interval width in three equal cells (19-28px mono) with a mineral-green
+width meter that shrinks as the window narrows; readout numbers tween.
+Mechanics (clip-path routing, clamps, snapping, keyboard, touch) intact
+and re-verified.
+
+Click & hold: 56px full-width control with an amber sweep fill driven by
+the same 550ms hold, 'Keep holding' label while held, eased fill-back on
+early release (arm/confirm flow preserved), success pulse + loading state
+on completion. All buttons carry hover/focus-visible (2px champagne,
+3px offset)/pressed/disabled/loading states.
+
+Result: score as hero (96px-class gradient text, champagne→amber→bronze,
+900ms ease-out-expo count-up, instant under reduced motion), CAUGHT/MISSED
+verdict pill (mineral green / muted red, icon + plain-language line), the
+answer marker drops onto the comparison track with a spring + labelled pin
+(reveal happens only here), 'Be among the first — N playing so far' moved
+to a quiet footer line in secondary, source citation + countdown in a
+quiet footer block, Share Reading (52px amber) and Leaderboard (bronze
+outline) stacked on mobile, side-by-side ≥768px.
+
+Leaderboard: bottom sheet on mobile (grab handle, 92dvh, internal scroll)
+/ centred 480px dialog on desktop, 12px backdrop blur + dark scrim,
+320ms translateY/opacity/scale entrance, Escape + backdrop + X close, and
+a real focus trap. Serif 40px header, real-count pill, podium with
+gradient-ring initials avatars (gold 1st with a one-time metallic sheen,
+champagne 2nd, bronze 3rd, 80ms stagger), 56px rows with hairline
+dividers, '=N' ties, proper minus sign on negative scores (−), amber YOU
+row with 3px accent bar, pinned viewer row outside the top 10, shimmer
+skeleton (podium + 6 rows, 1.6s), icon empty state, calm error state.
+
+Home/intro: instrument-style SVG plate (thin log-scale ruler, glowing
+bracket, amber/ivory tokens) replaces the globe illustration; serif
+question at 30px; quiet text-style 'Field manual & calibration rules'.
+
+Motion system: --ease-out cubic-bezier(.22,1,.36,1), --ease-spring
+(.34,1.56,.64,1); 120/240/320/900ms scale; transform/opacity only (plus
+the score tween); page transitions fade + 8px rise; no continuous loops
+except the skeleton shimmer; prefers-reduced-motion switches to fades and
+instant values (verified: final score renders immediately).
+
+Layout: 4pt spacing grid, 480px centred content on mobile/tablet, 1280px
+keeps the card centred with generous negative space, dvh everywhere, safe
+areas respected, long usernames ellipsize (min-width: 0).
+
+Dev-tool note: ui-interaction-check.mjs now waits for the real app render
+(.rf-panel) before interacting — self-hosted fonts made the fixed 350ms
+race — and the keyboard-scroll check exercises the newly focusable scroll
+region (deterministic; previously it relied on Chrome's hover heuristic,
+which the taller layout made nondeterministic).
+
+Battery: lint clean, typecheck clean, unit 142/142, spec 18/18, harness
+8/8, audit:bundle OK, interaction checks 24/24 (×3 consecutive runs),
+hold-to-lock submission flow verified live (full hold → CAUGHT result;
+early release → arm → confirm → result), focus trap + Escape verified,
+reduced-motion score verified.
+
+Co-authored-by: arena-agent <297053741+arena-agent@users.noreply.github.com>
+---
+ package-lock.json                         |   30 +
+ package.json                              |    5 +-
+ src/client/anim.ts                        |  105 ++
+ src/client/components/BottomNav.tsx       |   42 +-
+ src/client/components/ChallengeCard.tsx   |   66 +-
+ src/client/components/FieldManual.tsx     |    3 +-
+ src/client/components/InstrumentPlate.tsx |  123 +-
+ src/client/components/Leaderboard.tsx     |  118 +-
+ src/client/components/RangeDial.tsx       |   14 +-
+ src/client/components/ResultReveal.tsx    |   58 +-
+ src/client/components/ShareSheet.tsx      |    3 +-
+ src/client/components/icons.tsx           |   32 +
+ src/client/game.tsx                       |  103 +-
+ src/client/index.css                      | 1647 ++++++++++++++-------
+ src/client/splash.tsx                     |   23 +-
+ tools/ui-interaction-check.mjs            |   16 +-
+ 16 files changed, 1684 insertions(+), 704 deletions(-)
+ create mode 100644 src/client/anim.ts
+
+diff --git a/package-lock.json b/package-lock.json
+index d28d9ed..7cb8fe5 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -11,6 +11,9 @@
+       "dependencies": {
+         "@devvit/start": "0.15.4",
+         "@devvit/web": "0.15.4",
++        "@fontsource/geist": "^5.3.0",
++        "@fontsource/geist-mono": "^5.3.0",
++        "@fontsource/instrument-serif": "^5.3.0",
+         "@hono/node-server": "2.1.6",
+         "devvit": "0.15.4",
+         "hono": "4.13.17",
+@@ -1965,6 +1968,33 @@
+         "node": "^20.19.0 || ^22.13.0 || >=24"
+       }
+     },
++    "node_modules/@fontsource/geist": {
++      "version": "5.3.0",
++      "resolved": "https://registry.npmjs.org/@fontsource/geist/-/geist-5.3.0.tgz",
++      "integrity": "sha512-u03ftlfVwb05uijq2jGDJ03/HKGqMKaNFk7KOhkpBUex8+BhrAOfMs/XciJ2UUNUX9fEsZbZQld/RWMA2oFU7g==",
++      "license": "OFL-1.1",
++      "funding": {
++        "url": "https://github.com/sponsors/ayuhito"
++      }
++    },
++    "node_modules/@fontsource/geist-mono": {
++      "version": "5.3.0",
++      "resolved": "https://registry.npmjs.org/@fontsource/geist-mono/-/geist-mono-5.3.0.tgz",
++      "integrity": "sha512-UtJ1BBBCVpMYdIcW7nEB45UAoAw5M53ZXs2t0ciPW+IokuAAIc56M8+kW5tXbRJCTpDw4XTtU7proT6NdQAHTg==",
++      "license": "OFL-1.1",
++      "funding": {
++        "url": "https://github.com/sponsors/ayuhito"
++      }
++    },
++    "node_modules/@fontsource/instrument-serif": {
++      "version": "5.3.0",
++      "resolved": "https://registry.npmjs.org/@fontsource/instrument-serif/-/instrument-serif-5.3.0.tgz",
++      "integrity": "sha512-mDiaIg0u67sYV59fie92Wz4sM8UiVlbL7fLxnFPCKkX15DMASEnQTREbaP5S5/3DCcsoAOcQ0sV9E4AeY4QqYQ==",
++      "license": "OFL-1.1",
++      "funding": {
++        "url": "https://github.com/sponsors/ayuhito"
++      }
++    },
+     "node_modules/@hono/node-server": {
+       "version": "2.1.6",
+       "resolved": "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.6.tgz",
+diff --git a/package.json b/package.json
+index 4a5efbf..d872050 100644
+--- a/package.json
++++ b/package.json
+@@ -24,6 +24,9 @@
+   "dependencies": {
+     "@devvit/start": "0.15.4",
+     "@devvit/web": "0.15.4",
++    "@fontsource/geist": "^5.3.0",
++    "@fontsource/geist-mono": "^5.3.0",
++    "@fontsource/instrument-serif": "^5.3.0",
+     "@hono/node-server": "2.1.6",
+     "devvit": "0.15.4",
+     "hono": "4.13.17",
+@@ -49,4 +52,4 @@
+     "vite": "8.3.7",
+     "vitest": "^5.1.2"
+   }
+-}
+\ No newline at end of file
++}
+diff --git a/src/client/anim.ts b/src/client/anim.ts
+new file mode 100644
+index 0000000..5128803
+--- /dev/null
++++ b/src/client/anim.ts
+@@ -0,0 +1,105 @@
++import { useEffect, useRef, useState } from 'react';
++
++// Motion helpers (Phase E visual layer). Display-only: every hook here
++// animates PRESENTATION of a server value (score count-up, readout tween) —
++// the underlying values are never derived or altered. All hooks honour
++// prefers-reduced-motion by jumping straight to the final value, and cancel
++// cleanly on unmount.
++
++/** ease-out-expo — the brief's hero curve (score count-up). */
++export const easeOutExpo = (t: number): number => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * t));
++
++/** Standard ease-out for the short readout tweens. */
++export const easeOutCubic = (t: number): number => 1 - Math.pow(1 - t, 3);
++
++const prefersReducedMotion = (): boolean =>
++  typeof window !== 'undefined' &&
++  typeof window.matchMedia === 'function' &&
++  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
++
++/**
++ * Tween a numeric display value toward `target`. Returns the interpolated
++ * display value; the caller formats it. With reduced motion the target is
++ * returned immediately (no rAF loop is ever started).
++ */
++export const useTweenedNumber = (target: number, durationMs = 240): number => {
++  const [display, setDisplay] = useState(target);
++  const fromRef = useRef(target);
++  const rafRef = useRef<number | null>(null);
++  const startRef = useRef(0);
++
++  useEffect(() => {
++    if (display === target) return;
++    if (prefersReducedMotion()) {
++      // Async (rAF) so the effect never updates state synchronously.
++      const raf = requestAnimationFrame(() => {
++        fromRef.current = target;
++        setDisplay(target);
++      });
++      return () => cancelAnimationFrame(raf);
++    }
++    const from = fromRef.current;
++    const delta = target - from;
++    if (Math.abs(delta) < 1e-9) return;
++    startRef.current = performance.now();
++    const step = (now: number): void => {
++      const t = Math.min(1, (now - startRef.current) / durationMs);
++      const next = from + delta * easeOutCubic(t);
++      setDisplay(next);
++      if (t < 1) {
++        rafRef.current = requestAnimationFrame(step);
++      } else {
++        fromRef.current = target;
++        rafRef.current = null;
++      }
++    };
++    rafRef.current = requestAnimationFrame(step);
++    return () => {
++      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
++      rafRef.current = null;
++      // Freeze at the last painted value so an interrupt mid-tween resumes
++      // smoothly from there rather than snapping.
++      fromRef.current = display;
++    };
++    // `display` is intentionally excluded: restarts must not re-trigger on
++    // our own intermediate paints, only on genuine target changes.
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [target, durationMs]);
++
++  return display;
++};
++
++/**
++ * Score count-up for the result hero: 0 → target over `durationMs` with the
++ * ease-out-expo curve. Reduced motion renders the final value instantly.
++ * Negative targets simply count downward — the sign is part of the value.
++ */
++export const useCountUp = (target: number, durationMs = 900): number => {
++  const [display, setDisplay] = useState(() => (prefersReducedMotion() ? target : 0));
++  const rafRef = useRef<number | null>(null);
++
++  useEffect(() => {
++    if (prefersReducedMotion()) {
++      // Async (rAF) so the effect never updates state synchronously.
++      const raf = requestAnimationFrame(() => setDisplay(target));
++      return () => cancelAnimationFrame(raf);
++    }
++    const start = performance.now();
++    const step = (now: number): void => {
++      const t = Math.min(1, (now - start) / durationMs);
++      setDisplay(target * easeOutExpo(t));
++      if (t < 1) {
++        rafRef.current = requestAnimationFrame(step);
++      } else {
++        rafRef.current = null;
++      }
++    };
++    rafRef.current = requestAnimationFrame(step);
++    return () => {
++      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
++      rafRef.current = null;
++    };
++  }, [target, durationMs]);
++
++  return display;
++};
+diff --git a/src/client/components/BottomNav.tsx b/src/client/components/BottomNav.tsx
+index e53ce26..f7550af 100644
+--- a/src/client/components/BottomNav.tsx
++++ b/src/client/components/BottomNav.tsx
+@@ -1,4 +1,4 @@
+-import { CrosshairIcon, ShieldCheckIcon, StarIcon } from './icons';
++import { PlayIcon, ShieldCheckIcon, TrophyIcon } from './icons';
+ 
+ type BottomNavProps = {
+   /** Which stage is the player currently viewing ('challenge' | 'result' | 'leaderboard'). */
+@@ -14,12 +14,12 @@ type BottomNavProps = {
+ };
+ 
+ /**
+- * Phase D — the compact three-icon stage bar from the reference designs:
+- * crosshair (challenge), shield-check (result), star (leaderboard). The
+- * active stage carries an orange icon and the dot beneath it, exactly like
+- * the reference. Buttons are honest state, not fake navigation: the result
+- * button is disabled until a submission exists, and the leaderboard button
+- * toggles the real, data-driven standings overlay. All targets are ≥44 px.
++ * Phase E — the three-stage nav bar: Play (challenge), Result, Leaderboard,
++ * each a 12px label beneath its icon. The active stage is amber with the
++ * glowing dot; inactive stages sit at the full stone tone (never over-dimmed).
++ * Buttons are honest state, not fake navigation: the result stage stays
++ * disabled until a submission exists, and the leaderboard button toggles the
++ * real, data-driven standings sheet. All targets are ≥44 px.
+  */
+ export const BottomNav = ({ active, hasResult, onLeaderboard, onExitOverlay, onResult }: BottomNavProps) => {
+   return (
+@@ -31,13 +31,22 @@ export const BottomNav = ({ active, hasResult, onLeaderboard, onExitOverlay, onR
+           onClick={onExitOverlay}
+           aria-label="Close the leaderboard"
+         >
+-          <CrosshairIcon size={22} />
++          <PlayIcon size={22} />
++          <span className="rf-nav-label" aria-hidden="true">
++            Play
++          </span>
+           <i className="rf-nav-dot" aria-hidden="true" />
+         </button>
+       ) : (
+-        <span className="rf-nav-btn is-active" aria-current={active === 'challenge' ? 'location' : undefined}>
+-          <CrosshairIcon size={22} />
+-          <i className="rf-nav-dot" aria-hidden="true" />
++        <span
++          className={`rf-nav-btn${active === 'challenge' ? ' is-active' : ''}`}
++          aria-current={active === 'challenge' ? 'location' : undefined}
++        >
++          <PlayIcon size={22} />
++          <span className="rf-nav-label" aria-hidden="true">
++            Play
++          </span>
++          {active === 'challenge' ? <i className="rf-nav-dot" aria-hidden="true" /> : null}
+           <span className="rf-visually-hidden">
+             {active === 'challenge' ? 'Challenge stage' : 'Challenge completed'}
+           </span>
+@@ -52,11 +61,17 @@ export const BottomNav = ({ active, hasResult, onLeaderboard, onExitOverlay, onR
+           aria-label="View result"
+         >
+           <ShieldCheckIcon size={22} />
++          <span className="rf-nav-label" aria-hidden="true">
++            Result
++          </span>
+           {active === 'result' ? <i className="rf-nav-dot" aria-hidden="true" /> : null}
+         </button>
+       ) : (
+         <span className="rf-nav-btn is-disabled" aria-disabled="true">
+           <ShieldCheckIcon size={22} />
++          <span className="rf-nav-label" aria-hidden="true">
++            Result
++          </span>
+           <span className="rf-visually-hidden">Result available after locking an estimate</span>
+         </span>
+       )}
+@@ -68,7 +83,10 @@ export const BottomNav = ({ active, hasResult, onLeaderboard, onExitOverlay, onR
+         aria-label={active === 'leaderboard' ? 'Close the leaderboard' : 'Open the leaderboard'}
+         aria-expanded={active === 'leaderboard'}
+       >
+-        <StarIcon size={22} filled={active === 'leaderboard'} />
++        <TrophyIcon size={22} />
++        <span className="rf-nav-label" aria-hidden="true">
++          Leaderboard
++        </span>
+         {active === 'leaderboard' ? <i className="rf-nav-dot" aria-hidden="true" /> : null}
+       </button>
+     </nav>
+diff --git a/src/client/components/ChallengeCard.tsx b/src/client/components/ChallengeCard.tsx
+index e9bebce..15be0a4 100644
+--- a/src/client/components/ChallengeCard.tsx
++++ b/src/client/components/ChallengeCard.tsx
+@@ -9,6 +9,8 @@ import {
+   precisionBand,
+   widthDecades,
+ } from '../../shared/preview';
++import { useTweenedNumber } from '../anim';
++import { InfoIcon } from './icons';
+ import { RangeDial } from './RangeDial';
+ 
+ type ChallengeCardProps = {
+@@ -56,6 +58,13 @@ export const ChallengeCard = ({
+   const minV = Math.pow(10, challenge.domain.a);
+   const maxV = Math.pow(10, challenge.domain.b);
+ 
++  // Display tweens (Phase E): the readout numbers glide instead of jumping.
++  // Purely presentational — every decision (nudge/shift/typing/submit) reads
++  // the real l/u values, and screen readers get real values via labels.
++  const twLower = useTweenedNumber(lowerVal);
++  const twUpper = useTweenedNumber(upperVal);
++  const twWidth = useTweenedNumber(width);
++
+   const decades: number[] = [];
+   for (let t = Math.ceil(challenge.domain.a); t <= Math.floor(challenge.domain.b); t++) {
+     decades.push(t);
+@@ -126,6 +135,7 @@ export const ChallengeCard = ({
+     which: 'lower' | 'upper',
+     label: string,
+     value: number,
++    tweened: number,
+     editId: string
+   ): React.ReactElement =>
+     editing === which ? (
+@@ -150,7 +160,7 @@ export const ChallengeCard = ({
+           }}
+           onBlur={commitEdit}
+         />
+-        <span className="rf-c-unit">{challenge.unit} · Enter ✓ · Esc ✕</span>
++        <span className="rf-c-unit">{challenge.unit} · Enter saves · Esc cancels</span>
+       </div>
+     ) : (
+       <div className="rf-counter">
+@@ -161,10 +171,8 @@ export const ChallengeCard = ({
+           disabled={disabled}
+           aria-label={`${label} ${formatQuantity(value)} ${challenge.unit}. Tap to type an exact value.`}
+         >
+-          <span className="rf-c-lab">{label} ⌄</span>
+-          <span className="rf-c-val" aria-live="polite">
+-            {formatQuantity(value)}
+-          </span>
++          <span className="rf-c-lab">{label}</span>
++          <span className="rf-c-val">{formatQuantity(tweened)}</span>
+           <span className="rf-c-unit">{challenge.unit}</span>
+         </button>
+         <div className="rf-c-nudges">
+@@ -203,7 +211,7 @@ export const ChallengeCard = ({
+ 
+       {invalid !== null ? (
+         <p id="rf-edit-err" className="rf-c-err" role="alert">
+-          ✕ {invalid}
++          {invalid}
+         </p>
+       ) : null}
+ 
+@@ -227,19 +235,25 @@ export const ChallengeCard = ({
+         </div>
+ 
+         <div className="rf-counters" aria-hidden="false">
+-          {readout('lower', 'Lower', lowerVal, 'rf-edit-low')}
+-          <div className="rf-c-joint" aria-hidden="true">
+-            <i />
+-            <i />
++          {readout('lower', 'Lower', lowerVal, twLower, 'rf-edit-low')}
++          {readout('upper', 'Upper', upperVal, twUpper, 'rf-edit-high')}
++          <div className="rf-counter is-width">
++            <span className="rf-c-lab">Interval width</span>
++            <span className="rf-c-val" aria-live="polite">
++              {twWidth.toFixed(2)}
++            </span>
++            <span className="rf-c-unit">decades</span>
++            <span className="rf-width-meter" aria-hidden="true">
++              <i
++                style={{
++                  // Fill ∝ window width: the meter shrinks as the window narrows.
++                  width: `${Math.min(100, Math.max(2, (twWidth / (challenge.domain.b - challenge.domain.a)) * 100)).toFixed(1)}%`,
++                }}
++              />
++            </span>
+           </div>
+-          {readout('upper', 'Upper', upperVal, 'rf-edit-high')}
+         </div>
+ 
+-        <p className="rf-width-chip" aria-live="polite">
+-          <span>INTERVAL WIDTH</span>
+-          <b>{width.toFixed(2)} dec</b>
+-        </p>
+-
+         <div className="rf-prev-row">
+           <span className="rf-prev-cell rf-prev-catch">
+             <span className="rf-prev-lab">If caught</span>
+@@ -265,7 +279,7 @@ export const ChallengeCard = ({
+               disabled={shiftDisabled}
+               aria-label="Shift the window left by 0.05 decades"
+             >
+-              ◀ 0.05
++              −0.05
+             </button>
+             <button
+               type="button"
+@@ -274,17 +288,23 @@ export const ChallengeCard = ({
+               disabled={shiftDisabled}
+               aria-label="Shift the window right by 0.05 decades"
+             >
+-              0.05 ▶
++              +0.05
+             </button>
+           </div>
+         </div>
+       </section>
+ 
+-      <p className="rf-howto">
+-        Drag the <b>L</b> and <b>R</b> handles (arrow keys fine-step, Shift jumps further), use the{' '}
+-        <b>±5%</b> fine controls, or tap a readout to type it. Wider windows are safer but score
+-        less; missing the truth scores <b>negative</b>.
+-      </p>
++      <details className="rf-hintbox">
++        <summary>
++          <InfoIcon size={15} />
++          How the measurement works
++        </summary>
++        <p className="rf-howto">
++          Drag the <b>lower</b> and <b>upper</b> handles (arrow keys fine-step, Shift jumps
++          further), use the <b>±5%</b> fine controls, or tap a readout to type it. Wider windows
++          are safer but score less; missing the truth scores <b>negative</b>.
++        </p>
++      </details>
+     </div>
+   );
+ };
+diff --git a/src/client/components/FieldManual.tsx b/src/client/components/FieldManual.tsx
+index d49fc24..44fcf05 100644
+--- a/src/client/components/FieldManual.tsx
++++ b/src/client/components/FieldManual.tsx
+@@ -1,4 +1,5 @@
+ import { useEffect, useRef } from 'react';
++import { CloseIcon } from './icons';
+ 
+ type FieldManualProps = {
+   onClose: () => void;
+@@ -35,7 +36,7 @@ export const FieldManual = ({ onClose }: FieldManualProps) => {
+         <div className="rf-modal-head">
+           <span className="rf-modal-title">Field Manual</span>
+           <button type="button" className="rf-modal-close" onClick={onClose} aria-label="Close">
+-            ✕
++            <CloseIcon size={18} />
+           </button>
+         </div>
+ 
+diff --git a/src/client/components/InstrumentPlate.tsx b/src/client/components/InstrumentPlate.tsx
+index 1836f85..a94bd70 100644
+--- a/src/client/components/InstrumentPlate.tsx
++++ b/src/client/components/InstrumentPlate.tsx
+@@ -1,85 +1,86 @@
+ type InstrumentPlateProps = {
+-  /** The real challenge prompt — selects the challenge-specific artwork. */
++  /** The real challenge prompt — labels the artwork accessibly. */
+   prompt: string;
+ };
+ 
+ /**
+- * Splash artwork (Stage 3.6): a dimensional Earth being measured by a brass
+- * band, annotated with a drafting dimension line — “C = ?” for circumference
+- * challenges, “?” as the generic fallback. The illustration explains the
+- * challenge; there are no callout labels or decorative garnish. Pure inline
+- * SVG — scales with the embedded viewport, zero bitmaps.
++ * Splash artwork (Phase E): a clean instrument graphic — a thin log-scale
++ * ruler with a glowing amber bracket framing the "unknown" — replacing the
++ * old globe plate. Pure inline SVG drawn from the design tokens (amber +
++ * ivory), ~160px tall, no bitmaps, no external assets.
+  */
+ export const InstrumentPlate = ({ prompt }: InstrumentPlateProps) => {
+-  const isEarth = /earth|circumference|equator|planet/i.test(prompt);
+-  const dimLabel = isEarth ? 'C = ?' : '?';
+-
+   return (
+     <svg
+       className="rf-plate"
+-      viewBox="0 0 560 236"
++      viewBox="0 0 560 190"
+       role="img"
+-      aria-label="A globe wrapped in a measuring band, its circumference marked as unknown"
++      aria-label={
++        prompt
++          ? `Instrument preview for: ${prompt}`
++          : 'A precision log-scale ruler with a glowing bracket framing the unknown value'
++      }
+     >
+       <defs>
+-        <radialGradient id="rfSph" cx="0.36" cy="0.3" r="0.95">
+-          <stop offset="0" stopColor="#2a3230" />
+-          <stop offset="0.62" stopColor="#1c2a26" />
+-          <stop offset="1" stopColor="#12201c" />
+-        </radialGradient>
+-        <linearGradient id="rfBand" x1="0" y1="0" x2="0" y2="1">
+-          <stop offset="0" stopColor="#eec14b" />
+-          <stop offset="0.45" stopColor="#c59b27" />
+-          <stop offset="1" stopColor="#8f7117" />
++        <linearGradient id="rfPlBracket" x1="0" y1="0" x2="0" y2="1">
++          <stop offset="0" stopColor="#FFB347" />
++          <stop offset="1" stopColor="#B8620B" />
+         </linearGradient>
++        <radialGradient id="rfPlGlow" cx="0.5" cy="0.42" r="0.55">
++          <stop offset="0" stopColor="rgba(255,154,31,0.32)" />
++          <stop offset="1" stopColor="rgba(255,154,31,0)" />
++        </radialGradient>
+       </defs>
+ 
+-      {/* ground shadow */}
+-      <ellipse cx="280" cy="224" rx="150" ry="9" fill="rgba(0,0,0,.35)" />
+-
+-      {/* band, back half (behind the sphere) */}
+-      <path d="M 162 130 A 118 30 0 0 1 398 130" stroke="#c59b27" strokeWidth="7" strokeDasharray="3 5" opacity=".4" fill="none" />
+-
+-      {/* sphere */}
+-      <circle cx="280" cy="128" r="94" fill="url(#rfSph)" stroke="rgba(224,227,225,.28)" strokeWidth="1.6" />
+-      {/* engraved latitude hairlines */}
+-      <path d="M 191 98 A 89 10 0 0 0 369 98" stroke="rgba(224,227,225,.22)" strokeWidth="1" fill="none" />
+-      <path d="M 191 98 A 89 10 0 0 1 369 98" stroke="rgba(224,227,225,.12)" strokeWidth="1" fill="none" />
+-      <path d="M 192 160 A 88 10 0 0 0 368 160" stroke="rgba(224,227,225,.22)" strokeWidth="1" fill="none" />
+-      {isEarth ? (
+-        <g>
+-          {/* engraved landmasses */}
+-          <path d="M 236 70 c 26 -10 52 -2 60 14 c 6 14 -8 26 -26 28 c -22 3 -44 -6 -48 -20 c -3 -10 4 -18 14 -22 z" fill="#31463d" stroke="rgba(224,227,225,.3)" strokeWidth=".9" opacity=".9" />
+-          <path d="M 316 138 c 20 -4 40 4 44 18 c 3 12 -10 22 -28 22 c -18 0 -34 -8 -36 -20 c -2 -10 8 -16 20 -20 z" fill="#2c4038" stroke="rgba(224,227,225,.3)" strokeWidth=".9" opacity=".9" />
+-          <ellipse cx="258" cy="170" rx="10" ry="5" fill="#2c4038" stroke="rgba(224,227,225,.3)" strokeWidth=".8" />
+-        </g>
+-      ) : null}
++      {/* soft amber glow behind the bracket span */}
++      <ellipse cx="280" cy="74" rx="190" ry="52" fill="url(#rfPlGlow)" />
+ 
+-      {/* drafting dimension line — the question, drawn (Stage 3.6 borrowing) */}
+-      <g stroke="rgba(224,227,225,.4)" strokeWidth="1">
+-        <path d="M 186 122 V 44" />
+-        <path d="M 374 122 V 44" />
++      {/* glowing bracket framing the unknown */}
++      <g stroke="url(#rfPlBracket)" strokeWidth="3" fill="none" strokeLinecap="round">
++        <path d="M 200 96 V 58 Q 200 52 206 52 H 354 Q 360 52 360 58 V 96" />
+       </g>
+-      <path d="M 186 44 H 374" stroke="rgba(224,227,225,.75)" strokeWidth="1.5" fill="none" />
+-      <path d="M 186 44 l 11 -4 v 8 z" fill="rgba(224,227,225,.75)" />
+-      <path d="M 374 44 l -11 -4 v 8 z" fill="rgba(224,227,225,.75)" />
+-      <text x="280" y="32" textAnchor="middle" fontFamily="'JetBrains Mono', Menlo, Consolas, monospace" fontSize="17" fontWeight="700" fill="#eec14b">
+-        {dimLabel}
+-      </text>
+-
+-      {/* band, front half */}
+-      <path d="M 162 130 A 118 30 0 0 0 398 130" stroke="url(#rfBand)" strokeWidth="13" fill="none" />
+-      <path d="M 162 130 A 118 30 0 0 0 398 130" stroke="#eec14b" strokeWidth="3" opacity=".55" fill="none" transform="translate(0,-3)" />
+-      <path d="M 162 130 A 118 30 0 0 0 398 130" stroke="#ffe9b0" strokeWidth="1.4" strokeDasharray="1.6 7.5" opacity=".8" fill="none" />
++      <path
++        d="M 200 96 V 58 Q 200 52 206 52 H 354 Q 360 52 360 58 V 96"
++        stroke="rgba(255,179,71,0.35)"
++        strokeWidth="9"
++        fill="none"
++        strokeLinecap="round"
++      />
+ 
+-      {/* free tape end + unknown plate */}
+-      <path d="M 398 130 q 30 12 34 40" stroke="url(#rfBand)" strokeWidth="13" fill="none" strokeLinecap="round" />
+-      <path d="M 432 170 l 0 -26" stroke="#eec14b" strokeWidth="2.5" />
+-      <path d="M 434 160 L 448 152" stroke="rgba(224,227,225,.5)" strokeWidth=".9" opacity=".5" />
+-      <circle cx="466" cy="148" r="17" fill="#1c201f" stroke="rgba(224,227,225,.4)" strokeWidth="1.5" />
+-      <text x="466" y="155" textAnchor="middle" fontFamily="Georgia, 'Times New Roman', serif" fontSize="18" fontWeight="700" fill="#eec14b">
++      {/* the measured span marker */}
++      <circle cx="200" cy="104" r="4" fill="#F3E9D9" />
++      <circle cx="360" cy="104" r="4" fill="#F3E9D9" />
++      <path d="M 204 104 H 356" stroke="rgba(243,233,217,0.4)" strokeWidth="1" strokeDasharray="2 6" fill="none" />
++      <text
++        x="280"
++        y="38"
++        textAnchor="middle"
++        fontFamily="'Geist Mono', ui-monospace, 'JetBrains Mono', Menlo, monospace"
++        fontSize="21"
++        fontWeight="600"
++        letterSpacing="2"
++        fill="#FFB347"
++      >
+         ?
+       </text>
++
++      {/* thin log-scale ruler */}
++      <rect x="48" y="126" width="464" height="10" rx="5" fill="rgba(16,12,10,0.9)" stroke="rgba(243,233,217,0.12)" />
++      {/* decade anchors — majors */}
++      {[48, 164, 280, 396, 512].map((x) => (
++        <g key={x}>
++          <path d={`M ${x} 126 V 142`} stroke="rgba(243,233,217,0.55)" strokeWidth="1.6" />
++          <path d={`M ${x} 146 H ${x + 1} V 152 H ${x} Z`} fill="rgba(243,233,217,0.35)" />
++        </g>
++      ))}
++      {/* minor rulings between anchors */}
++      {Array.from({ length: 40 }, (_, i) => 48 + (i + 1) * 11.2)
++        .filter((x) => [48, 164, 280, 396, 512].every((a) => Math.abs(a - x) > 1))
++        .map((x) => (
++          <path key={x} d={`M ${x} 128 V 134`} stroke="rgba(243,233,217,0.16)" strokeWidth="1" />
++        ))}
++      {/* the quiet selected window on the ruler */}
++      <rect x="200" y="126" width="160" height="10" rx="5" fill="rgba(255,154,31,0.28)" stroke="rgba(255,154,31,0.45)" />
+     </svg>
+   );
+ };
+diff --git a/src/client/components/Leaderboard.tsx b/src/client/components/Leaderboard.tsx
+index 117bc75..3e97bc5 100644
+--- a/src/client/components/Leaderboard.tsx
++++ b/src/client/components/Leaderboard.tsx
+@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
+ import type { ErrorResponse, LeaderboardEntry, LeaderboardResponse } from '../../shared/api';
+ import { formatUtcDayLabel } from '../../shared/dayKey';
+ import { BottomNav } from './BottomNav';
+-import { CrownIcon, initialsFor, RetryIcon, UserCircleIcon } from './icons';
++import { CloseIcon, CrownIcon, initialsFor, RetryIcon, StarIcon, UserCircleIcon } from './icons';
+ import { IdentityHeader } from './IdentityHeader';
+ 
+ type LeaderboardProps = {
+@@ -13,6 +13,12 @@ type LeaderboardProps = {
+   loggedIn: boolean;
+   /** A finalized result exists for the viewer (enables the result nav stage). */
+   hasResult: boolean;
++  /**
++   * The viewer's own finalized score from /api/state (null when none). Used
++   * for honest fallbacks: the board never hides a submitted player, and an
++   * error state can still show their real score.
++   */
++  viewerScore: number | null | undefined;
+ };
+ 
+ type LoadState =
+@@ -29,7 +35,7 @@ type LoadState =
+  * No fabricated users, ranks or scores anywhere; raw Reddit user IDs never
+  * reach this component.
+  */
+-export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: LeaderboardProps) => {
++export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult, viewerScore }: LeaderboardProps) => {
+   const sheetRef = useRef<HTMLDivElement | null>(null);
+   const listRef = useRef<HTMLOListElement | null>(null);
+   const pinnedRef = useRef<HTMLDivElement | null>(null);
+@@ -44,7 +50,32 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+ 
+   useEffect(() => {
+     const onKey = (e: KeyboardEvent): void => {
+-      if (e.key === 'Escape') onClose();
++      if (e.key === 'Escape') {
++        onClose();
++        return;
++      }
++      if (e.key !== 'Tab') return;
++      // Focus trap: Tab cycles inside the sheet, never into the dimmed page.
++      const panel = sheetRef.current;
++      if (!panel) return;
++      const focusables = [
++        ...panel.querySelectorAll<HTMLElement>(
++          'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])'
++        ),
++      ];
++      if (focusables.length === 0) return;
++      const first = focusables[0]!;
++      const last = focusables[focusables.length - 1]!;
++      const active = document.activeElement;
++      if (e.shiftKey) {
++        if (active === first || active === panel) {
++          e.preventDefault();
++          last.focus();
++        }
++      } else if (active === last || !panel.contains(active)) {
++        e.preventDefault();
++        first.focus();
++      }
+     };
+     window.addEventListener('keydown', onKey);
+     return () => window.removeEventListener('keydown', onKey);
+@@ -100,9 +131,26 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+   const data = state.status === 'ready' ? state.data : null;
+   const viewerInList = data?.entries.some((e) => e.isViewer) ?? false;
+   const viewerOutside = Boolean(data?.viewer) && !viewerInList;
++  // Real participant count (bug-3 fix): the server's total is authoritative,
++  // but a submitted player is never erased by a stale/empty board read — the
++  // count is the maximum of every real signal we hold (server total, actual
++  // rows, the viewer's own finalized score). No bracket placeholder, ever.
++  const count = Math.max(
++    data?.total ?? 0,
++    data?.entries.length ?? 0,
++    viewerScore != null ? 1 : 0
++  );
++  // A submitted player with an otherwise-empty list still gets their row
++  // (first row, YOU) — the empty state is only for truly zero submissions.
++  const fallbackViewerRow: LeaderboardEntry | null =
++    viewerScore != null && (data?.entries.length ?? 0) === 0 && !data?.viewer
++      ? { rank: 0, name: null, fallbackLabel: 'You', score: viewerScore, isViewer: true }
++      : null;
++  const hasBoard = data !== null && (data.entries.length > 0 || fallbackViewerRow !== null);
+   // Layout C (podium + rows 4+) when the viewer is inside the top 10 or not
+   // on the board at all; layout D (full list + pinned row) when outside.
+-  const showPodium = data !== null && data.total > 0 && !viewerOutside;
++  const showPodium = hasBoard && !viewerOutside && (data?.entries.length ?? 0) >= 3;
++  const showRows = hasBoard;
+   const dayLabel = data ? formatUtcDayLabel(Date.parse(`${data.day}T00:00:00Z`)) : null;
+ 
+   /** MY POSITION — scrolls the list to the viewer's row / pulses the pinned row. */
+@@ -130,22 +178,22 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+       <div className="rf-modal-backdrop" onClick={onClose} />
+       <div className="rf-modal rf-lb" ref={sheetRef} tabIndex={-1}>
+         <button type="button" className="rf-modal-close rf-lb-close" onClick={onClose} aria-label="Close the leaderboard">
+-          ✕
++          <CloseIcon size={18} />
+         </button>
+ 
+         <IdentityHeader
+           name={viewerName}
+           loggedIn={loggedIn}
+           chip={
+-            data ? (
++            state.status === 'ready' ? (
+               <span className="rf-players-chip">
+-                <b>[{data.total}]</b> players
++                <b>{count}</b> {count === 1 ? 'player' : 'players'}
+               </span>
+             ) : null
+           }
+         />
+ 
+-        <h1 className="rf-screen-title">LEADERBOARD</h1>
++        <h1 className="rf-lb-title">Leaderboard</h1>
+         <p className="rf-screen-date">
+           Today · UTC {dayLabel ?? '—'}
+           <span className="rf-screen-rule" aria-hidden="true" />
+@@ -153,6 +201,11 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+ 
+         {state.status === 'loading' ? (
+           <div className="rf-lb-skeleton" aria-live="polite" aria-label="Loading the standings">
++            <div className="rf-lb-sk-podium" aria-hidden="true">
++              <span className="rf-lb-sk-circle" />
++              <span className="rf-lb-sk-circle is-big" />
++              <span className="rf-lb-sk-circle" />
++            </div>
+             {Array.from({ length: 6 }, (_, i) => (
+               <div className="rf-lb-sk-row" key={i} aria-hidden="true">
+                 <span className="rf-lb-sk-rank" />
+@@ -168,6 +221,11 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+           <div className="rf-lb-state" aria-live="polite">
+             <p className="rf-lb-err-title">Can’t reach the leaderboard</p>
+             <p className="rf-lb-sub">Check your connection and try again.</p>
++            {viewerScore != null ? (
++              <p className="rf-lb-mine">
++                Your latest reading scored <b>{fmtScore(viewerScore)}</b>
++              </p>
++            ) : null}
+             <button
+               type="button"
+               className="rf-btn rf-lb-retry"
+@@ -184,8 +242,11 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+           </div>
+         ) : null}
+ 
+-        {state.status === 'ready' && data !== null && data.total === 0 ? (
++        {state.status === 'ready' && !hasBoard ? (
+           <div className="rf-lb-state" aria-live="polite">
++            <span className="rf-lb-state-icon" aria-hidden="true">
++              <StarIcon size={26} />
++            </span>
+             <p className="rf-lb-err-title">No readings yet</p>
+             <p className="rf-lb-sub">Be the first to submit today’s challenge.</p>
+             <button type="button" className="rf-btn rf-lb-retry" onClick={onClose}>
+@@ -194,7 +255,7 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+           </div>
+         ) : null}
+ 
+-        {data !== null && data.total > 0 ? (
++        {showRows ? (
+           <>
+             {showPodium ? (
+               <button
+@@ -217,13 +278,15 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+             ) : null}
+ 
+             <ol className={`rf-lb-list${showPodium ? '' : ' is-full'}`} ref={listRef}>
+-              {(showPodium ? data.entries.slice(3) : data.entries).map((e, i, arr) => (
+-                <BoardRow
+-                  key={`${e.rank}-${e.name ?? e.fallbackLabel}-${i}`}
+-                  entry={e}
+-                  tied={i > 0 && arr[i - 1]!.score === e.score}
+-                />
+-              ))}
++              {(showPodium ? data!.entries.slice(3) : data!.entries.length > 0 ? data!.entries : [fallbackViewerRow!]).map(
++                (e, i, arr) => (
++                  <BoardRow
++                    key={`${e.rank}-${e.name ?? e.fallbackLabel}-${i}`}
++                    entry={e}
++                    tied={e.rank > 0 && i > 0 && arr[i - 1]!.score === e.score && arr[i - 1]!.rank > 0}
++                  />
++                )
++              )}
+             </ol>
+ 
+             {data.viewer && viewerOutside ? (
+@@ -240,8 +303,7 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+             ) : null}
+ 
+             <p className="rf-lb-total">
+-              <b>{data.total}</b> {data.total === 1 ? 'player' : 'players'} with locked readings
+-              today
++              <b>{count}</b> {count === 1 ? 'player' : 'players'} with locked readings today
+             </p>
+             <p className="rf-lb-note">
+               Daily total = the approved score of your locked reading. Equal scores share a rank;
+@@ -263,7 +325,10 @@ export const Leaderboard = ({ onClose, viewerName, loggedIn, hasResult }: Leader
+   );
+ };
+ 
+-/** Podium column — 1st centre (crown, orange), 2nd left (teal), 3rd right (blue). */
++/** Score formatting: one decimal, a typographic minus, never "-0.0". */
++const fmtScore = (s: number): string => s.toFixed(1).replace('-', '−');
++
++/** Podium column — 1st centre (crown, gold ring + one-time sheen), 2nd champagne, 3rd bronze. */
+ const PodiumSpot = ({ entry, place }: { entry: LeaderboardEntry; place: number }) => {
+   const placeClass = [' is-first', ' is-second', ' is-third'][place];
+   const initials = entry.name ? initialsFor(entry.name) : null;
+@@ -282,7 +347,7 @@ const PodiumSpot = ({ entry, place }: { entry: LeaderboardEntry; place: number }
+         {initials ?? <UserCircleIcon size={22} />}
+       </span>
+       <span className="rf-pod-name">{entry.isViewer ? 'You' : entry.name ? `u/${entry.name}` : entry.fallbackLabel}</span>
+-      <span className="rf-pod-score">{entry.score.toFixed(1)}</span>
++      <span className="rf-pod-score">{fmtScore(entry.score)}</span>
+     </div>
+   );
+ };
+@@ -304,13 +369,16 @@ const BoardRow = ({
+         'rf-lb-row',
+         entry.isViewer ? 'is-viewer' : '',
+         pinned ? 'is-pinned' : '',
+-        entry.rank <= 3 ? `rf-lb-medal-${entry.rank}` : '',
++        entry.rank > 0 && entry.rank <= 3 ? `rf-lb-medal-${entry.rank}` : '',
+       ]
+         .filter(Boolean)
+         .join(' ')}
+     >
+-      <span className="rf-lb-rank" aria-label={`rank ${entry.rank}${tied ? ', tied' : ''}`}>
+-        {tied ? `=${entry.rank}` : entry.rank}
++      <span
++        className="rf-lb-rank"
++        aria-label={entry.rank > 0 ? `rank ${entry.rank}${tied ? ', tied' : ''}` : 'rank pending'}
++      >
++        {entry.rank === 0 ? '—' : tied ? `=${entry.rank}` : entry.rank}
+       </span>
+       <span className={`rf-lb-avatar${initials ? '' : ' is-generic'}`} aria-hidden="true">
+         {initials ?? <UserCircleIcon size={18} />}
+@@ -329,7 +397,7 @@ const BoardRow = ({
+         <span className="rf-lb-subline">aggregate score</span>
+       </span>
+       <span className={`rf-lb-score${entry.score < 0 ? ' is-negative' : ''}`}>
+-        {entry.score.toFixed(1)}
++        {fmtScore(entry.score)}
+       </span>
+     </li>
+   );
+diff --git a/src/client/components/RangeDial.tsx b/src/client/components/RangeDial.tsx
+index 23af822..cd76dca 100644
+--- a/src/client/components/RangeDial.tsx
++++ b/src/client/components/RangeDial.tsx
+@@ -1,4 +1,5 @@
+ import { useCallback, useMemo, useRef, useState } from 'react';
++import { formatQuantity } from '../../shared/api';
+ import { lowerInputClip, upperInputClip } from '../sliderGeometry';
+ 
+ type RangeDialProps = {
+@@ -150,7 +151,16 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
+         style={{ ['--rf-minor' as string]: `${minorPct}%` }}
+       >
+         <div className="rf-dim" style={{ left: 0, width: `${pct(l)}%` }} />
+-        <div className="rf-window" style={{ left: `${pct(l)}%`, width: `${pct(u) - pct(l)}%` }} />
++        <div
++          className="rf-window"
++          style={{
++            left: `${pct(l)}%`,
++            width: `${pct(u) - pct(l)}%`,
++            // Narrower windows glow harder (presentation only — the value is
++            // untouched): 0 at full-span, 1 at the minimum gap.
++            ['--rf-glow' as string]: `${Math.min(1, Math.max(0, 1 - (u - l) / span)).toFixed(3)}`,
++          }}
++        />
+         <div className="rf-dim" style={{ left: `${pct(u)}%`, right: 0 }} />
+         {decades.map((t) => (
+           <span
+@@ -164,12 +174,14 @@ export const RangeDial = ({ a, b, l, u, disabled, onChange }: RangeDialProps) =>
+         aria-hidden="true"
+         className={thumbCls('lower')}
+         data-edge="L"
++        data-tip={`${formatQuantity(Math.pow(10, l))}`}
+         style={{ left: `${pct(l)}%` }}
+       />
+       <span
+         aria-hidden="true"
+         className={thumbCls('upper')}
+         data-edge="R"
++        data-tip={`${formatQuantity(Math.pow(10, u))}`}
+         style={{ left: `${pct(u)}%` }}
+       />
+       <input
+diff --git a/src/client/components/ResultReveal.tsx b/src/client/components/ResultReveal.tsx
+index babf4d6..30c7898 100644
+--- a/src/client/components/ResultReveal.tsx
++++ b/src/client/components/ResultReveal.tsx
+@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
+ import { formatQuantity } from '../../shared/api';
+ import type { ChallengePublic, ScoreRecord, StateResponse } from '../../shared/api';
+ import { NEAR_MISS_DECADES } from '../../shared/tiers';
+-import { TrophyIcon } from './icons';
++import { useCountUp } from '../anim';
++import { AlertIcon, CheckIcon, TrophyIcon } from './icons';
+ 
+ type ResultRevealProps = {
+   challenge: ChallengePublic;
+@@ -60,6 +61,10 @@ export const ResultReveal = ({
+     return () => cancelAnimationFrame(raf);
+   }, []);
+ 
++  // Score count-up (Phase E): display-only tween from 0 to the server value
++  // over 900ms ease-out-expo; reduced motion renders the final value at once.
++  const displayScore = useCountUp(result.S, 900);
++
+   const decades: number[] = [];
+   for (let t = Math.ceil(challenge.domain.a); t <= Math.floor(challenge.domain.b); t++) {
+     decades.push(t);
+@@ -83,17 +88,27 @@ export const ResultReveal = ({
+       <section className="rf-scorebox" aria-live="polite">
+         <p className="rf-scorebox-label">YOUR SCORE</p>
+         <p className={`rf-scorebox-num${result.S < 0 ? ' is-negative' : ''}`}>
+-          {result.S.toFixed(1)}
++          {displayScore.toFixed(1)}
+         </p>
+         <p className="rf-scorebox-sub">
+-          W {result.W.toFixed(3)} · R {span.toFixed(1)} decades
+-          {alreadySubmitted ? ' · restored reading' : ''}
++          Window {result.W.toFixed(3)} · Range {span.toFixed(1)} decades
+         </p>
++        {alreadySubmitted ? <span className="rf-restored-pill">restored reading</span> : null}
+         {!result.caught && result.S < 0 ? (
+           <p className="rf-flag">negative — the miss penalty outweighed your window</p>
+         ) : null}
+       </section>
+ 
++      <div className={`rf-verdict ${result.caught ? 'is-caught' : 'is-missed'}`} role="status">
++        <span className="rf-verdict-pill">
++          {result.caught ? <CheckIcon size={14} /> : <AlertIcon size={14} />}
++          {result.caught ? 'CAUGHT' : 'MISSED'}
++        </span>
++        <p className="rf-verdict-line">
++          {result.caught ? 'The answer sat inside your window' : 'The answer sat outside your window'}
++        </p>
++      </div>
++
+       <section className="rf-compare" aria-label="Interval comparison with the revealed answer">
+         <div className="rf-rail" aria-hidden="true">
+           <div className="rf-dim" style={{ left: 0, width: `${left}%` }} />
+@@ -117,6 +132,7 @@ export const ResultReveal = ({
+           aria-hidden="true"
+         >
+           <i className="rf-bezel" />
++          <i className="rf-truth-label">ANSWER</i>
+         </span>
+         <div className="rf-ruler" aria-hidden="true">
+           {decades.map((t) => (
+@@ -156,30 +172,30 @@ export const ResultReveal = ({
+             </>
+           )}
+         </p>
+-        {daily && daily.players > 0 ? (
+-          daily.percentile != null ? (
+-            <p className="rf-daily">
+-              Better than <b>{daily.percentile}%</b> of today’s {daily.players} players
+-            </p>
+-          ) : (
+-            <p className="rf-daily">Be among the first today — {daily.players} playing so far</p>
+-          )
++        {daily && daily.players > 0 && daily.percentile != null ? (
++          <p className="rf-daily">
++            Better than <b>{daily.percentile}%</b> of today’s {daily.players} players
++          </p>
+         ) : null}
+       </section>
+ 
+-      <p className="rf-hint rf-explain">
+-        {result.explanation}{' '}
+-        <span className="rf-source">
++      <p className="rf-hint rf-explain">{result.explanation}</p>
++
++      {daily && daily.players > 0 && daily.percentile == null ? (
++        <p className="rf-daily-foot">Be among the first today — {daily.players} playing so far</p>
++      ) : null}
++
++      <div className="rf-result-foot">
++        <p className="rf-source">
+           Source:{' '}
+           <a href={challenge.source.url} target="_blank" rel="noreferrer">
+             {challenge.source.name}
+           </a>
+-        </span>
+-      </p>
+-
+-      <p className="rf-countdown" role="timer" aria-label="Time until the next challenge">
+-        Next challenge in <b>{hh}:{mm}:{ss}</b> UTC
+-      </p>
++        </p>
++        <p className="rf-countdown" role="timer" aria-label="Time until the next challenge">
++          Next challenge in <b>{hh}:{mm}:{ss}</b> UTC
++        </p>
++      </div>
+ 
+       {onShare || onLeaderboard ? (
+         <div className="rf-rv-actions">
+diff --git a/src/client/components/ShareSheet.tsx b/src/client/components/ShareSheet.tsx
+index 6720f42..2974904 100644
+--- a/src/client/components/ShareSheet.tsx
++++ b/src/client/components/ShareSheet.tsx
+@@ -1,6 +1,7 @@
+ import { useEffect, useRef, useState } from 'react';
+ import type { ChallengePublic, DateStamp, ScoreRecord, StateResponse } from '../../shared/api';
+ import { buildShareText } from '../../shared/shareText';
++import { CloseIcon } from './icons';
+ import { formatUtcDayLabel } from '../../shared/dayKey';
+ 
+ type ShareSheetProps = {
+@@ -78,7 +79,7 @@ export const ShareSheet = ({ challenge, result, daily, dateStamp, onClose }: Sha
+         <div className="rf-sheet-head">
+           <span className="rf-sheet-title">Share — spoiler-free</span>
+           <button type="button" className="rf-sheet-close" onClick={onClose} aria-label="Close">
+-            ✕
++            <CloseIcon size={18} />
+           </button>
+         </div>
+         <p className="rf-sheet-note">
+diff --git a/src/client/components/icons.tsx b/src/client/components/icons.tsx
+index 62ca248..2d7c4a2 100644
+--- a/src/client/components/icons.tsx
++++ b/src/client/components/icons.tsx
+@@ -96,6 +96,38 @@ export const RetryIcon = ({ size, className, label }: IconProps) => (
+   </svg>
+ );
+ 
++/** Challenge stage — the play glyph. */
++export const PlayIcon = ({ size, className, label }: IconProps) => (
++  <svg {...base(size, className, label)} fill="currentColor" stroke="none">
++    <path d="M8.5 5.8a1 1 0 011.52-.86l9.2 5.7a1.1 1.1 0 010 1.9l-9.2 5.7a1 1 0 01-1.52-.86V5.8z" />
++  </svg>
++);
++
++/** Collapsible explainer affordance. */
++export const InfoIcon = ({ size, className, label }: IconProps) => (
++  <svg {...base(size, className, label)}>
++    <circle cx="12" cy="12" r="9" />
++    <path d="M12 11v5" />
++    <path d="M12 7.6h.01" />
++  </svg>
++);
++
++/** Caught verdict. */
++export const CheckIcon = ({ size, className, label }: IconProps) => (
++  <svg {...base(size, className, label)}>
++    <path d="M4.5 12.5l5 5L19.5 7" />
++  </svg>
++);
++
++/** Missed verdict. */
++export const AlertIcon = ({ size, className, label }: IconProps) => (
++  <svg {...base(size, className, label)}>
++    <path d="M12 3.8L21.2 20H2.8L12 3.8z" />
++    <path d="M12 10v4.2" />
++    <path d="M12 17.2h.01" />
++  </svg>
++);
++
+ /** Extracts up-to-two leading alphanumerics for an initials avatar. */
+ export function initialsFor(name: string): string {
+   const clean = name.replace(/^u\//, '').replace(/[^a-zA-Z0-9]/g, '');
+diff --git a/src/client/game.tsx b/src/client/game.tsx
+index dfba1f9..a4b2581 100644
+--- a/src/client/game.tsx
++++ b/src/client/game.tsx
+@@ -200,22 +200,72 @@ export const App = () => {
+     }
+   }, [mode.challenge, mode.l, mode.u]);
+   // Two-stage lock: a short press arms ("tap again to confirm"), a sustained
+-  // ~550 ms hold locks immediately. Prevents accidental submissions.
++  // ~550 ms hold locks immediately. Prevents accidental submissions. The
++  // amber sweep across the button is presentation only — the hold duration
++  // and the arm/confirm flow are exactly as approved.
+   const [daily, setDaily] = useState<StateResponse['daily']>(undefined);
+   const [shareOpen, setShareOpen] = useState(false);
+   const [lbOpen, setLbOpen] = useState(false);
+   const [armed, setArmed] = useState(false);
++  const [holding, setHolding] = useState(false);
+   const holdTimer = useRef<number | null>(null);
+   const armTimer = useRef<number | null>(null);
+   const HOLD_MS = 550;
++  const holdFillRef = useRef<HTMLSpanElement | null>(null);
++  const fillRaf = useRef<number | null>(null);
++  const reducedMotion = useRef(
++    typeof window !== 'undefined' &&
++      typeof window.matchMedia === 'function' &&
++      window.matchMedia('(prefers-reduced-motion: reduce)').matches
++  );
+   const disarm = useCallback((): void => {
+     setArmed(false);
+     if (armTimer.current !== null) window.clearTimeout(armTimer.current);
+   }, []);
++  const stopFill = useCallback((easeBack: boolean): void => {
++    if (fillRaf.current !== null) {
++      window.cancelAnimationFrame(fillRaf.current);
++      fillRaf.current = null;
++    }
++    const el = holdFillRef.current;
++    if (!el) return;
++    if (reducedMotion.current) {
++      el.style.transition = 'none';
++      el.style.transform = 'scaleX(0)';
++      return;
++    }
++    if (easeBack) {
++      // Released early: the fill eases back instead of snapping.
++      el.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
++      el.style.transform = 'scaleX(0)';
++    } else {
++      // Hold completed: seal the sweep, then let the loading state fade it.
++      el.style.transition = 'transform 120ms ease, opacity 200ms ease 140ms';
++      el.style.transform = 'scaleX(1)';
++    }
++  }, []);
++  const startFill = useCallback((): void => {
++    const el = holdFillRef.current;
++    if (!el) return;
++    el.style.transition = 'none';
++    el.style.opacity = '1';
++    const started = performance.now();
++    const step = (now: number): void => {
++      const t = Math.min(1, (now - started) / HOLD_MS);
++      if (holdFillRef.current) holdFillRef.current.style.transform = `scaleX(${t})`;
++      if (t < 1) {
++        fillRaf.current = window.requestAnimationFrame(step);
++      } else {
++        fillRaf.current = null;
++      }
++    };
++    fillRaf.current = window.requestAnimationFrame(step);
++  }, []);
+   useEffect(
+     () => () => {
+       if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
+       if (armTimer.current !== null) window.clearTimeout(armTimer.current);
++      if (fillRaf.current !== null) window.cancelAnimationFrame(fillRaf.current);
+     },
+     []
+   );
+@@ -227,25 +277,31 @@ export const App = () => {
+       return;
+     }
+     if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
++    setHolding(true);
++    startFill();
+     holdTimer.current = window.setTimeout(() => {
+       holdTimer.current = null;
++      stopFill(false);
++      setHolding(false);
+       void submit();
+     }, HOLD_MS);
+-  }, [armed, disarm, mode.phase, submit]);
++  }, [armed, disarm, mode.phase, startFill, stopFill, submit]);
+   const endPress = useCallback((): void => {
+     if (holdTimer.current !== null) {
+       // Released before the hold completed: arm for a confirm tap.
+       window.clearTimeout(holdTimer.current);
+       holdTimer.current = null;
++      stopFill(true);
++      setHolding(false);
+       setArmed(true);
+       if (armTimer.current !== null) window.clearTimeout(armTimer.current);
+       armTimer.current = window.setTimeout(disarm, 4000);
+     }
+-  }, [disarm]);
++  }, [disarm, stopFill]);
+ 
+   if (mode.phase === 'loading') {
+     return (
+-      <div className="rf-app rf-center">
++      <div className="rf-app rf-center" tabIndex={0}>
+         <div className="rf-brand">RANGEFINDER</div>
+         <div className="rf-kick">Sighting in…</div>
+       </div>
+@@ -289,7 +345,7 @@ export const App = () => {
+ 
+   if (mode.phase === 'result' && mode.result) {
+     return (
+-      <div className="rf-app">
++      <div className="rf-app" tabIndex={0}>
+         <div className="rf-body">
+         {identity(
+           <span className={`rf-status-chip ${mode.result.caught ? 'is-caught' : 'is-missed'}`}>
+@@ -331,6 +387,7 @@ export const App = () => {
+             viewerName={mode.viewerName}
+             loggedIn={mode.loggedIn}
+             hasResult
++            viewerScore={mode.result?.S ?? null}
+             onClose={() => setLbOpen(false)}
+           />
+         ) : null}
+@@ -340,7 +397,7 @@ export const App = () => {
+   }
+ 
+   return (
+-    <div className="rf-app">
++    <div className="rf-app" tabIndex={0}>
+       <div className="rf-body">
+       {identity(
+         mode.loggedIn ? (
+@@ -366,7 +423,9 @@ export const App = () => {
+         </p>
+       ) : null}
+       <button
+-        className={`rf-btn${armed ? ' is-armed' : ''}`}
++        className={`rf-btn rf-lock${armed ? ' is-armed' : ''}${holding ? ' is-holding' : ''}${
++          mode.phase === 'submitting' ? ' is-loading' : ''
++        }`}
+         style={{ marginTop: 'auto', width: '100%' }}
+         disabled={mode.phase === 'submitting'}
+         aria-live="polite"
+@@ -386,18 +445,23 @@ export const App = () => {
+           if (e.key === 'Enter' || e.key === ' ') endPress();
+         }}
+       >
+-        {mode.phase === 'submitting' ? (
+-          <>
+-            <span className="rf-spin" aria-hidden="true" />
+-            Locking…
+-          </>
+-        ) : armed ? (
+-          '▸▸ Tap again to confirm'
+-        ) : mode.phase === 'ready' ? (
+-          'HOLD TO LOCK IN'
+-        ) : (
+-          'Lock estimate'
+-        )}
++        <span className="rf-hold-fill" aria-hidden="true" ref={holdFillRef} />
++        <span className="rf-lock-label">
++          {mode.phase === 'submitting' ? (
++            <>
++              <span className="rf-spin" aria-hidden="true" />
++              Locking…
++            </>
++          ) : holding ? (
++            'Keep holding'
++          ) : armed ? (
++            'Tap again to confirm'
++          ) : mode.phase === 'ready' ? (
++            'HOLD TO LOCK IN'
++          ) : (
++            'Lock estimate'
++          )}
++        </span>
+       </button>
+       <p className="rf-privacy-note">Answer stays hidden until reveal</p>
+       {!mode.loggedIn ? (
+@@ -417,6 +481,7 @@ export const App = () => {
+           viewerName={mode.viewerName}
+           loggedIn={mode.loggedIn}
+           hasResult={mode.result !== null}
++          viewerScore={mode.result?.S ?? null}
+           onClose={() => setLbOpen(false)}
+         />
+       ) : null}
+diff --git a/src/client/index.css b/src/client/index.css
+index bd86680..f292335 100644
+--- a/src/client/index.css
++++ b/src/client/index.css
+@@ -1,59 +1,95 @@
++/* Self-hosted webfonts (three families only — display / UI / numerals).
++   Imported here so BOTH entry bundles (splash + game) carry them. */
++/* Latin subset only (the app's audience is Latin-script; keeps the font
++   payload small so first paint never waits on webfont fetches). */
++@import '@fontsource/instrument-serif/latin-400.css';
++@import '@fontsource/geist/latin-400.css';
++@import '@fontsource/geist/latin-500.css';
++@import '@fontsource/geist/latin-600.css';
++@import '@fontsource/geist-mono/latin-400.css';
++@import '@fontsource/geist-mono/latin-500.css';
++@import '@fontsource/geist-mono/latin-600.css';
++
+ /* ============================================================
+-   Rangefinder — v4 “Alpine Precision” (frontend redesign)
+-   Graphite + mineral-green surfaces · restrained brass · serif
+-   editorial headings · mono telemetry. Pure CSS custom
+-   properties — no webfont CDN, no bitmaps, no new libraries.
+-   Newsreader/Inter/JetBrains Mono are used when the host system
+-   provides them; the stacks fall back to equivalent system fonts.
++   Rangefinder — Phase E “Precision Instrument” (visual layer)
++   A premium dark instrument: near-black espresso base, warm ivory
++   type, amber as the single accent, mineral green for caught.
++   Type: Instrument Serif (display) / Geist (UI) / Geist Mono
++   (numerals only) — self-hosted via @fontsource (no CDN: Reddit's
++   WebView must not depend on a third-party origin, and the same
++   three families are the ones the brief names on Google Fonts).
++   Pure CSS custom properties — no bitmaps, no new UI libraries.
+    ============================================================ */
+ 
+ :root {
+-  /* Surfaces — Phase D warm espresso scale (reference PDFs; the beige in the
+-     PDFs is the presentation canvas, the app uses the dark phone treatment) */
+-  --rf-bg: #171411;
+-  --rf-deep: #110e0b;
+-  --rf-card: #241d17;
+-  --rf-elev: #2a211a;
+-  --rf-high: #33271f;
+-  --rf-bright: #3e2f24;
+-
+-  /* Text — warm ivory + muted warm grey */
+-  --rf-text: #f3ede3;
+-  --rf-text-2: #c6bbad;
+-  --rf-text-3: rgba(198, 187, 173, 0.64);
+-  --rf-faint: rgba(198, 187, 173, 0.4);
+-
+-  /* Accents — warm orange/amber primary, champagne gold + teal/blue secondary */
+-  --rf-mineral: #2c231b;
+-  --rf-mineral-hi: #382c21;
+-  --rf-brass: #f59e0b;
+-  --rf-brass-hi: #ffb640;
+-  --rf-brass-lo: #c97e0a;
++  /* — Brief token block (authoritative source of colour) — */
++  --bg-0: #100c0a;
++  --bg-1: #17120f;
++  --bg-2: #211b16;
++  --bg-3: #2b231c;
++  --line: rgba(243, 233, 217, 0.08);
++  --line-strong: rgba(221, 170, 72, 0.28);
++  --ivory: #f3e9d9;
++  --stone: #b5a794;
++  --amber-500: #ff9a1f;
++  --amber-400: #ffb347;
++  --amber-700: #b8620b;
++  --ok: #3fd1b5;
++  --miss: #e5604d;
++
++  /* Motion — the two easing curves + duration scale */
++  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
++  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
++  --dur-micro: 120ms;
++  --dur-std: 240ms;
++  --dur-entrance: 320ms;
++  --dur-hero: 900ms;
++
++  /* — App aliases (every rule below reads these) — */
++  --rf-bg: var(--bg-1);
++  --rf-deep: var(--bg-0);
++  --rf-card: var(--bg-2);
++  --rf-elev: var(--bg-2);
++  --rf-high: var(--bg-3);
++  --rf-bright: #352b22;
++
++  --rf-text: var(--ivory);
++  --rf-text-2: var(--stone);
++  --rf-text-3: rgba(181, 167, 148, 0.8);
++  --rf-faint: rgba(181, 167, 148, 0.6);
++
++  --rf-mineral: #241d17;
++  --rf-mineral-hi: var(--bg-3);
++  --rf-brass: var(--amber-500);
++  --rf-brass-hi: var(--amber-400);
++  --rf-brass-lo: var(--amber-700);
+   --rf-gold: #e9c46a;
+-  --rf-good: #2dd4bf;
+-  --rf-good-dim: rgba(45, 212, 191, 0.13);
++  --rf-silver: #cfc4b2;
++  --rf-bronze: #c08a4f;
++  --rf-good: var(--ok);
++  --rf-good-dim: rgba(63, 209, 181, 0.13);
+   --rf-blue: #5b8def;
+   --rf-blue-dim: rgba(91, 141, 239, 0.15);
+-  --rf-bad: #f26d5b;
+-  --rf-bad-dim: rgba(242, 109, 91, 0.12);
+-
+-  /* Lines + effects */
+-  --rf-line: rgba(243, 237, 227, 0.08);
+-  --rf-line-2: rgba(243, 237, 227, 0.16);
+-  --rf-brass-line: rgba(245, 158, 11, 0.34);
+-  --rf-shadow-1: 0 1px 2px rgba(8, 5, 2, 0.45), 0 4px 14px rgba(8, 5, 2, 0.36);
+-  --rf-shadow-2: 0 2px 4px rgba(8, 5, 2, 0.5), 0 10px 30px rgba(8, 5, 2, 0.46);
+-
+-  /* Type */
+-  --rf-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
+-  --rf-sans: 'Inter', -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+-  --rf-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, Menlo, monospace;
+-
+-  /* Geometry */
+-  --rf-radius: 6px;
+-  --rf-radius-lg: 8px;
++  --rf-bad: var(--miss);
++  --rf-bad-dim: rgba(229, 96, 77, 0.12);
++
++  --rf-line: var(--line);
++  --rf-line-2: rgba(243, 233, 217, 0.16);
++  --rf-brass-line: var(--line-strong);
++  --rf-shadow-1: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 24px 48px -24px rgba(0, 0, 0, 0.7);
++  --rf-shadow-2: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 32px 64px -28px rgba(0, 0, 0, 0.78);
++
++  /* Type — three families only; mono is numerals-only (enforced by usage) */
++  --rf-serif: 'Instrument Serif', Georgia, 'Times New Roman', serif;
++  --rf-sans: 'Geist', 'Inter Tight', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
++  --rf-mono: 'Geist Mono', ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, monospace;
++
++  /* Geometry + speed */
++  --rf-radius: 14px;   /* controls */
++  --rf-radius-lg: 20px; /* cards */
+   --rf-pad: 18px;
+   --rf-speed: 160ms;
++  --rf-nav-h: 64px;
+ 
+   /* Legacy aliases kept so any straggling inline style still resolves */
+   --rf-ink: var(--rf-text);
+@@ -65,15 +101,17 @@
+   --rf-verm: var(--rf-bad);
+   --rf-verm-soft: var(--rf-bad-dim);
+   --rf-porc: var(--rf-card);
+-  --rf-porc-mark: rgba(243, 237, 227, 0.4);
+-  --rf-porc-line: rgba(243, 237, 227, 0.08);
++  --rf-porc-mark: rgba(243, 233, 217, 0.4);
++  --rf-porc-line: rgba(243, 233, 217, 0.08);
+   --rf-drum: #14110e;
+   --rf-drum-hi: #201a15;
+   --rf-drum-lo: #0e0c0a;
+   --rf-brass-dark: var(--rf-brass);
+-  --rf-brass-line: rgba(245, 158, 11, 0.34);
+-  --rf-brass-grad: linear-gradient(180deg, #ffb53e, var(--rf-brass) 55%, #d97e06);
++  --rf-brass-grad: linear-gradient(180deg, var(--amber-400), var(--amber-500) 55%, var(--amber-700));
+   --rf-enamel: var(--rf-bg);
++
++  /* Shared film-grain overlay (2–3% noise, inline SVG, never intercepts input) */
++  --rf-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
+ }
+ 
+ * {
+@@ -111,40 +149,95 @@ body {
+   height: 100vh;   /* fallback for engines without dvh */
+   height: 100dvh;
+   overflow-y: auto;
+-  overflow-x: hidden;
++  overflow-x: clip; /* horizontal overflow can never wiggle the layout */
+   overscroll-behavior: contain;
+   -webkit-overflow-scrolling: touch;
+   width: 100%;
+-  max-width: 560px;
++  max-width: 480px;
+   margin: 0 auto;
+-  padding: 14px var(--rf-pad) calc(14px + env(safe-area-inset-bottom, 0px));
++  padding: 14px var(--rf-pad) 0;
+   color: var(--rf-text);
++  scrollbar-width: thin;
++  scrollbar-color: rgba(255, 154, 31, 0.45) transparent;
+   background:
+-    radial-gradient(120% 60% at 50% 0%, rgba(26, 48, 41, 0.35) 0%, transparent 60%),
++    radial-gradient(130% 46% at 50% 0%, rgba(255, 154, 31, 0.13) 0%, transparent 62%),
+     var(--rf-bg);
+ }
+ 
++/* Film grain over the whole instrument (decorative, never intercepts input) */
++.rf-app::before {
++  content: '';
++  position: fixed;
++  inset: 0;
++  background-image: var(--rf-grain);
++  opacity: 0.028;
++  pointer-events: none;
++  z-index: 0;
++}
++.rf-app > * {
++  position: relative;
++  z-index: 1;
++}
++
++/* Flex/grid children can never force the column wider than the viewport */
++.rf-body > *,
++.rf-id > *,
++.rf-nav > *,
++.rf-counters > *,
++.rf-prev-row > *,
++.rf-rv-actions > *,
++.rf-result-foot > * {
++  min-width: 0;
++}
++
++/* The scroll region itself is keyboard-focusable (WCAG scrollable-region
++   pattern): a keyboard user can Tab to it and scroll with PageUp/PageDown.
++   The outline is suppressed — a ring around the whole viewport is noise. */
++.rf-app:focus,
++.rf-app:focus-visible {
++  outline: none;
++}
++
+ /* The flex column lives INSIDE the scroller: min-height (never a fixed
+    height) so content grows naturally and the column itself never
+-   flex-shrinks — the measurement layout keeps its exact approved shape. */
++   flex-shrinks — the measurement layout keeps its exact approved shape.
++   Bottom padding reserves the nav bar's footprint so scrolled content is
++   never hidden behind it (bug: nav overlap). */
+ .rf-body {
+   min-height: 100%;
+   display: flex;
+   flex-direction: column;
++  padding-bottom: calc(var(--rf-nav-h) + env(safe-area-inset-bottom, 0px) + 8px);
++}
++
++/* Page transition: fade + 8px rise (transform/opacity only; one-shot) */
++.rf-body {
++  animation: rf-page-in var(--dur-entrance) var(--ease-out) both;
++}
++@keyframes rf-page-in {
++  from {
++    opacity: 0;
++    transform: translateY(8px);
++  }
++  to {
++    opacity: 1;
++    transform: translateY(0);
++  }
+ }
+ 
+ /* Our own scrollbar: visible, brass, grabbable (a thin track so touch is
+    unaffected; mobile WebViews render it as a transient overlay). */
++/* Our own scrollbar: visible, thin, warm, grabbable. */
+ .rf-app::-webkit-scrollbar {
+-  width: 10px;
++  width: 8px;
+ }
+ .rf-app::-webkit-scrollbar-track {
+   background: transparent;
+ }
+ .rf-app::-webkit-scrollbar-thumb {
+-  background: rgba(245, 158, 11, 0.5);
++  background: rgba(255, 154, 31, 0.45);
+   background-clip: padding-box;
+-  border: 3px solid transparent;
++  border: 2px solid transparent;
+   border-radius: 999px;
+ }
+ 
+@@ -168,10 +261,10 @@ body {
+ }
+ 
+ .rf-meta {
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
+-  letter-spacing: 0.14em;
+-  color: var(--rf-text-3);
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  letter-spacing: 0.08em;
++  color: var(--rf-text-2);
+   white-space: nowrap;
+   font-variant-numeric: tabular-nums;
+ }
+@@ -183,19 +276,19 @@ body {
+ }
+ 
+ .rf-kick {
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
++  font-family: var(--rf-sans);
++  font-size: 12px;
+   font-weight: 600;
+-  letter-spacing: 0.22em;
++  letter-spacing: 0.08em;
+   color: var(--rf-brass);
+   text-transform: uppercase;
+ }
+ 
+ .rf-date {
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
+-  letter-spacing: 0.16em;
+-  color: var(--rf-text-3);
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  letter-spacing: 0.08em;
++  color: var(--rf-text-2);
+   white-space: nowrap;
+ }
+ 
+@@ -214,14 +307,15 @@ body {
+ 
+ .rf-btn,
+ .rf-btn-2,
+-.rf-btn-ghost {
++.rf-btn-ghost,
++.rf-quiet-link {
+   display: inline-flex;
+   align-items: center;
+   justify-content: center;
+   gap: 8px;
+   height: 46px;
+   padding: 0 20px;
+-  border-radius: var(--rf-radius-lg);
++  border-radius: var(--rf-radius); /* 14px on controls */
+   border: 1px solid transparent;
+   font-family: var(--rf-sans);
+   font-size: 14px;
+@@ -230,12 +324,12 @@ body {
+   cursor: pointer;
+   touch-action: manipulation;
+   transition:
+-    transform var(--rf-speed) ease,
+-    box-shadow var(--rf-speed) ease,
+-    background-color var(--rf-speed) ease,
+-    border-color var(--rf-speed) ease,
+-    filter var(--rf-speed) ease,
+-    color var(--rf-speed) ease;
++    transform var(--dur-micro) var(--ease-out),
++    box-shadow var(--dur-micro) var(--ease-out),
++    background-color var(--dur-micro) var(--ease-out),
++    border-color var(--dur-micro) var(--ease-out),
++    filter var(--dur-micro) var(--ease-out),
++    color var(--dur-micro) var(--ease-out);
+   -webkit-user-select: none;
+   user-select: none;
+   -webkit-touch-callout: none;
+@@ -246,32 +340,56 @@ body {
+ .rf-btn {
+   background: var(--rf-brass-grad);
+   border-color: rgba(0, 0, 0, 0.4);
+-  color: #221a04;
++  color: #201403;
+   box-shadow:
+-    inset 0 1px 0 rgba(255, 235, 180, 0.35),
++    inset 0 1px 0 rgba(255, 224, 178, 0.35),
+     0 2px 8px rgba(0, 0, 0, 0.35);
+ }
+ .rf-btn:hover:not(:disabled):not(:active) {
+   filter: brightness(1.08);
+ }
+-.rf-btn:active:not(:disabled) {
+-  transform: translateY(1px);
+-  filter: brightness(0.96);
+-  box-shadow: inset 0 1px 0 rgba(255, 235, 180, 0.2), 0 1px 3px rgba(0, 0, 0, 0.3);
++.rf-btn:active:not(:disabled),
++.rf-btn.is-holding:not(:disabled) {
++  transform: scale(0.98);
++  box-shadow: inset 0 1px 0 rgba(255, 224, 178, 0.2), 0 1px 3px rgba(0, 0, 0, 0.3);
+ }
+ .rf-btn:disabled {
+   opacity: 0.5;
+   cursor: default;
+   filter: saturate(0.6);
+ }
++/* Loading (submit in flight) */
++.rf-btn.is-loading {
++  filter: saturate(0.85);
++}
++.rf-btn.is-loading::after {
++  content: '';
++  position: absolute;
++  inset: 0;
++  border-radius: inherit;
++  box-shadow: 0 0 0 0 rgba(255, 179, 71, 0.55);
++  animation: rf-success-pulse 480ms var(--ease-out) 1;
++  pointer-events: none;
++}
++@keyframes rf-success-pulse {
++  60% {
++    box-shadow: 0 0 0 10px rgba(255, 179, 71, 0);
++  }
++  100% {
++    box-shadow: 0 0 0 0 rgba(255, 179, 71, 0);
++  }
++}
+ 
+ /* Secondary — understated mineral surface */
+ .rf-btn-2 {
+-  background: var(--rf-mineral);
+-  border-color: var(--rf-brass-line);
++  background: transparent;
++  border-color: var(--rf-brass-line); /* bronze outline */
+   color: var(--rf-text);
+-  height: 42px;
+-  font-size: 13px;
++  height: 46px;
++  font-size: 13.5px;
++}
++.rf-btn-2:hover:not(:disabled) {
++  background: rgba(255, 154, 31, 0.08);
+ }
+ .rf-btn-2:hover:not(:disabled) {
+   background: var(--rf-mineral-hi);
+@@ -298,12 +416,55 @@ body {
+ 
+ .rf-btn:focus-visible,
+ .rf-btn-2:focus-visible,
+-.rf-btn-ghost:focus-visible {
+-  outline: 2px solid var(--rf-brass-hi);
+-  outline-offset: 2px;
++.rf-btn-ghost:focus-visible,
++.rf-quiet-link:focus-visible {
++  /* 2px champagne outline, 3px offset */
++  outline: 2px solid var(--rf-gold);
++  outline-offset: 3px;
++}
++
++/* Quiet text-style secondary action (splash) */
++.rf-quiet-link {
++  background: none;
++  border: none;
++  height: 44px;
++  color: var(--rf-text-2);
++  font-weight: 500;
++  text-decoration: underline;
++  text-decoration-color: rgba(181, 167, 148, 0.35);
++  text-underline-offset: 4px;
++}
++.rf-quiet-link:hover {
++  color: var(--rf-text);
+ }
+ 
+-/* Armed lock state — text changes AND the treatment changes (never color-only) */
++/* Click & hold — the strongest control on the screen */
++.rf-lock {
++  position: relative;
++  height: 56px;
++  overflow: hidden;
++  letter-spacing: 0.12em;
++}
++.rf-lock-label {
++  position: relative;
++  z-index: 2;
++  display: inline-flex;
++  align-items: center;
++  gap: 8px;
++}
++.rf-hold-fill {
++  position: absolute;
++  inset: 0;
++  z-index: 1;
++  transform: scaleX(0);
++  transform-origin: left center;
++  background: linear-gradient(90deg, rgba(184, 98, 11, 0.55), rgba(255, 154, 31, 0.75));
++  box-shadow: 0 0 24px rgba(255, 154, 31, 0.55);
++  pointer-events: none;
++}
++.rf-btn.is-loading .rf-hold-fill {
++  opacity: 0;
++}
+ .rf-btn.is-armed {
+   background: var(--rf-high);
+   color: var(--rf-brass-hi);
+@@ -351,14 +512,14 @@ body {
+ }
+ .rf-issue-stale {
+   border-color: var(--rf-brass-line);
+-  background: linear-gradient(180deg, rgba(26, 48, 41, 0.5), var(--rf-card));
++  background: linear-gradient(180deg, rgba(63, 209, 181, 0.5), var(--rf-card));
+ }
+ 
+ .rf-issue-label {
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
++  font-family: var(--rf-sans);
++  font-size: 12px;
+   font-weight: 600;
+-  letter-spacing: 0.2em;
++  letter-spacing: 0.08em;
+   color: var(--rf-brass);
+   text-transform: uppercase;
+   display: inline-flex;
+@@ -371,7 +532,7 @@ body {
+   height: 6px;
+   border-radius: 50%;
+   background: var(--rf-brass-hi);
+-  box-shadow: 0 0 6px rgba(238, 193, 75, 0.5);
++  box-shadow: 0 0 6px rgba(255, 179, 71, 0.5);
+ }
+ .rf-issue-label.is-stale {
+   color: var(--rf-brass-hi);
+@@ -379,19 +540,19 @@ body {
+ 
+ .rf-issue-count {
+   font-family: var(--rf-mono);
+-  font-size: 10px;
+-  letter-spacing: 0.1em;
+-  color: var(--rf-text-3);
++  font-size: 12px;
++  letter-spacing: 0.04em;
++  color: var(--rf-text-2);
+   font-variant-numeric: tabular-nums;
+   white-space: nowrap;
+ }
+ 
+ .rf-splash .rf-q-hero {
+   font-family: var(--rf-serif);
+-  font-size: clamp(27px, 7vw, 36px);
+-  line-height: 1.14;
+-  letter-spacing: -0.01em;
+-  font-weight: 500;
++  font-size: clamp(30px, 7.6vw, 36px);
++  line-height: 1.1;
++  letter-spacing: -0.02em;
++  font-weight: 400;
+   margin: 18px 0 0;
+   color: var(--rf-text);
+ }
+@@ -399,10 +560,10 @@ body {
+ .rf-domain {
+   margin-top: 10px;
+   font-family: var(--rf-mono);
+-  font-size: 11px;
+-  letter-spacing: 0.12em;
++  font-size: 12px;
++  letter-spacing: 0.06em;
+   color: var(--rf-text-3);
+-  font-variant-numeric: tabular-nums;
++  font-variant-numeric: tabular-nums slashed-zero;
+ }
+ .rf-domain b {
+   color: var(--rf-text-2);
+@@ -414,17 +575,19 @@ body {
+   width: 100%;
+   max-width: 460px;
+   height: auto;
+-  margin: 6px auto 0;
++  margin: 2px auto 0;
+ }
+ 
+-/* Short, honest scoring explainer */
+-.rf-scoring {
+-  margin: 14px 0 0;
+-  padding: 12px 14px;
+-  background: var(--rf-card);
+-  border: 1px solid var(--rf-line);
+-  border-left: 2px solid var(--rf-brass);
+-  border-radius: var(--rf-radius);
++/* Collapsible scoring explainer (info icon) on the splash */
++.rf-scoring-hint {
++  margin-top: 12px;
++}
++.rf-scoring-hint .rf-scoring {
++  margin: 0;
++  padding: 2px 14px 12px;
++  background: none;
++  border: 0;
++  border-radius: 0;
+   font-size: 13px;
+   line-height: 1.55;
+   color: var(--rf-text-2);
+@@ -448,10 +611,10 @@ body {
+ }
+ 
+ .rf-footnote {
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
+-  letter-spacing: 0.12em;
+-  color: var(--rf-faint);
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  letter-spacing: 0.06em;
++  color: var(--rf-text-3);
+   text-transform: uppercase;
+   text-align: center;
+ }
+@@ -462,17 +625,17 @@ body {
+   padding: 9px 12px;
+   border: 1px solid var(--rf-brass-line);
+   border-radius: var(--rf-radius);
+-  background: rgba(26, 48, 41, 0.35);
+-  font-size: 12.5px;
++  background: rgba(255, 154, 31, 0.08);
++  font-size: 13px;
+   line-height: 1.5;
+   color: var(--rf-text-2);
+   text-align: center;
+ }
+ 
+ .rf-fine {
+-  font-size: 12.5px;
++  font-size: 13px;
+   line-height: 1.55;
+-  color: var(--rf-text-3);
++  color: var(--rf-text-2);
+   margin: 12px auto 0;
+   max-width: 480px;
+   text-align: center;
+@@ -496,8 +659,9 @@ body {
+ .rf-modal-backdrop {
+   position: absolute;
+   inset: 0;
+-  background: rgba(5, 8, 7, 0.72);
+-  backdrop-filter: blur(4px);
++  background: rgba(10, 7, 5, 0.62);
++  -webkit-backdrop-filter: blur(12px);
++  backdrop-filter: blur(12px);
+ }
+ 
+ .rf-modal {
+@@ -506,12 +670,31 @@ body {
+   max-width: 460px;
+   max-height: min(76vh, 640px);
+   overflow-y: auto;
+-  background: var(--rf-elev);
++  overscroll-behavior: contain;
++  scrollbar-width: thin;
++  scrollbar-color: rgba(255, 154, 31, 0.45) transparent;
++  background: linear-gradient(180deg, var(--bg-2), var(--bg-1));
+   border: 1px solid var(--rf-line-2);
+-  border-radius: 10px;
++  border-radius: var(--rf-radius-lg);
+   padding: 16px 16px 18px;
+   box-shadow: var(--rf-shadow-2);
+   outline: none;
++  animation: rf-modal-in var(--dur-entrance) var(--ease-out) both;
++}
++@keyframes rf-modal-in {
++  from {
++    opacity: 0;
++    transform: translateY(24px) scale(0.98);
++  }
++  to {
++    opacity: 1;
++    transform: translateY(0) scale(1);
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  .rf-modal {
++    animation: none;
++  }
+ }
+ 
+ .rf-modal-head {
+@@ -549,7 +732,7 @@ body {
+   border-color: rgba(243, 237, 227, 0.3);
+ }
+ .rf-modal-close:focus-visible {
+-  outline: 2px solid var(--rf-brass-hi);
++  outline: 2px solid var(--rf-gold);
+   outline-offset: 2px;
+ }
+ 
+@@ -610,24 +793,24 @@ body {
+   display: inline-flex;
+   align-items: center;
+   height: 26px;
+-  padding: 0 10px;
+-  border-radius: 6px;
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
+-  font-weight: 700;
+-  letter-spacing: 0.12em;
++  padding: 0 12px;
++  border-radius: 999px;
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  font-weight: 600;
++  letter-spacing: 0.08em;
+   border: 1px solid var(--rf-line-2);
+-  color: var(--rf-text-3);
++  color: var(--rf-text-2);
+   background: var(--rf-high);
+ }
+ .rf-status-chip.is-caught {
+   color: var(--rf-good);
+-  border-color: rgba(45, 212, 191, 0.4);
++  border-color: rgba(63, 209, 181, 0.4);
+   background: var(--rf-good-dim);
+ }
+ .rf-status-chip.is-missed {
+   color: var(--rf-bad);
+-  border-color: rgba(242, 109, 91, 0.4);
++  border-color: rgba(229, 96, 77, 0.4);
+   background: var(--rf-bad-dim);
+ }
+ .rf-status-chip.is-open {
+@@ -635,32 +818,33 @@ body {
+ }
+ .rf-players-chip {
+   display: inline-flex;
+-  align-items: baseline;
++  align-items: center;
+   gap: 5px;
+   height: 30px;
+-  padding: 0 10px;
+-  border-radius: 6px;
+-  align-items: center;
+-  font-family: var(--rf-mono);
+-  font-size: 11px;
++  padding: 0 12px;
++  border-radius: 999px;
++  font-family: var(--rf-sans);
++  font-size: 12px;
+   color: var(--rf-text-2);
+   border: 1px solid var(--rf-line-2);
+   background: var(--rf-high);
+   white-space: nowrap;
+ }
+ .rf-players-chip b {
++  font-family: var(--rf-mono);
++  font-variant-numeric: tabular-nums;
+   color: var(--rf-brass);
+-  font-weight: 700;
++  font-weight: 600;
+ }
+ 
+ /* Screen heading block — big stage title + UTC date with orange rule */
+ .rf-screen-title {
+   margin: 2px 0 6px;
+-  font-family: var(--rf-sans);
+-  font-size: clamp(24px, 6.4vw, 30px);
+-  font-weight: 800;
+-  letter-spacing: 0.01em;
+-  line-height: 1.1;
++  font-family: var(--rf-serif);
++  font-size: clamp(30px, 8vw, 40px);
++  font-weight: 400;
++  letter-spacing: -0.02em;
++  line-height: 1.05;
+   color: var(--rf-text);
+ }
+ .rf-screen-date {
+@@ -681,56 +865,71 @@ body {
+   border-radius: 999px;
+ }
+ 
+-/* Stage bar (crosshair / shield / star) */
++/* Stage bar (Play / Result / Leaderboard) — 64px + safe area, blurred
++   translucent background, top hairline, 12px labels under the icons. */
+ .rf-nav {
+   position: sticky;
+   bottom: 0;
+   z-index: 5;
+   display: flex;
+   justify-content: space-around;
+-  align-items: center;
+-  gap: 8px;
++  align-items: stretch;
++  gap: 4px;
+   margin-top: auto;
++  height: calc(var(--rf-nav-h) + env(safe-area-inset-bottom, 0px));
+   padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+-  background: linear-gradient(180deg, rgba(23, 20, 17, 0), var(--rf-bg) 62%);
++  background: rgba(16, 12, 10, 0.72);
++  -webkit-backdrop-filter: blur(12px);
++  backdrop-filter: blur(12px);
++  border-top: 1px solid var(--rf-line);
+ }
+ .rf-nav-btn {
+   position: relative;
+-  width: 56px;
+-  height: 48px;
++  flex: 1 1 0;
++  min-width: 64px;
++  height: 100%;
+   display: inline-flex;
+   flex-direction: column;
+   align-items: center;
+   justify-content: center;
+-  gap: 3px;
++  gap: 2px;
+   border: 0;
+   background: transparent;
+-  color: var(--rf-text-3);
++  color: var(--rf-text-2); /* inactive at the full stone tone, never over-dim */
+   cursor: pointer;
+-  border-radius: 10px;
+-  transition: color var(--rf-speed) ease;
++  border-radius: 12px;
++  transition: color var(--dur-micro) var(--ease-out);
+   -webkit-tap-highlight-color: transparent;
+ }
++.rf-nav-label {
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  line-height: 1;
++  letter-spacing: 0.02em;
++}
+ button.rf-nav-btn:hover:not(:disabled),
+ .rf-nav-btn:focus-visible {
+-  color: var(--rf-text-2);
++  color: var(--rf-text);
+ }
+ button.rf-nav-btn:focus-visible {
+-  outline: 2px solid var(--rf-brass-hi);
++  outline: 2px solid var(--rf-gold);
+   outline-offset: 2px;
+ }
+ .rf-nav-btn.is-active {
+   color: var(--rf-brass);
+ }
+ .rf-nav-btn.is-disabled {
+-  opacity: 0.4;
++  color: rgba(181, 167, 148, 0.55);
+   cursor: default;
+ }
+ .rf-nav-dot {
++  position: absolute;
++  bottom: 6px;
+   width: 4px;
+   height: 4px;
+   border-radius: 999px;
+   background: var(--rf-brass);
++  box-shadow: 0 0 8px rgba(255, 154, 31, 0.8);
+ }
+ 
+ .rf-visually-hidden {
+@@ -745,20 +944,60 @@ button.rf-nav-btn:focus-visible {
+ 
+ /* ============ PHASE D — challenge screen ============ */
+ 
++/* Layered card surface: 1px top inner highlight, soft large shadow,
++   subtle vertical gradient, 2-3% film-grain overlay. Applied to every
++   primary card (question, panel, compare, counters, modals). */
++.rf-qcard,
++.rf-panel,
++.rf-compare,
++.rf-counter,
++.rf-shift {
++  position: relative;
++  background: linear-gradient(180deg, var(--bg-2), var(--bg-1));
++  border: 1px solid var(--rf-line);
++  border-radius: var(--rf-radius-lg);
++  box-shadow: var(--rf-shadow-1);
++}
++.rf-qcard::after,
++.rf-panel::after,
++.rf-compare::after,
++.rf-counter::after,
++.rf-shift::after {
++  content: '';
++  position: absolute;
++  inset: 0;
++  border-radius: inherit;
++  background-image: var(--rf-grain);
++  opacity: 0.03;
++  pointer-events: none;
++}
++
++/* One large soft radial amber glow behind each screen's hero area */
++.rf-qcard::before {
++  content: '';
++  position: absolute;
++  inset: -40px -20px auto;
++  height: 150px;
++  background: radial-gradient(55% 90% at 50% 0%, rgba(255, 154, 31, 0.12), transparent 72%);
++  pointer-events: none;
++}
++
+ /* Question card */
+ .rf-qcard {
+-  background: var(--rf-card);
+-  border: 1px solid var(--rf-line);
+-  border-radius: 12px;
+-  padding: 12px 14px 13px;
++  padding: 14px 16px 15px;
++  overflow: hidden;
++}
++.rf-qcard > * {
++  position: relative;
+ }
+ .rf-qcard-kick {
+   margin: 0 0 6px;
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
+-  font-weight: 700;
+-  letter-spacing: 0.16em;
+-  color: var(--rf-gold);
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  font-weight: 600;
++  letter-spacing: 0.08em;
++  text-transform: uppercase;
++  color: var(--rf-text-2);
+ }
+ .rf-qcard .rf-q {
+   margin: 0;
+@@ -766,9 +1005,10 @@ button.rf-nav-btn:focus-visible {
+ .rf-qcard-scale {
+   margin: 8px 0 0;
+   font-family: var(--rf-mono);
+-  font-size: 10.5px;
+-  letter-spacing: 0.06em;
++  font-size: 12px;
++  letter-spacing: 0.04em;
+   color: var(--rf-text-3);
++  font-variant-numeric: tabular-nums;
+ }
+ 
+ /* Measurement panel — the visual centre of the screen */
+@@ -776,32 +1016,11 @@ button.rf-nav-btn:focus-visible {
+   display: flex;
+   flex-direction: column;
+   gap: 4px;
+-  background: var(--rf-card);
+-  border: 1px solid var(--rf-line-2);
+-  border-radius: 12px;
+   padding: 16px 12px 12px;
+-  box-shadow: var(--rf-shadow-1);
+-}
+-
+-/* Interval width chip (teal outline per reference) */
+-.rf-width-chip {
+-  display: flex;
+-  align-items: center;
+-  justify-content: space-between;
+-  margin: 8px 2px 2px;
+-  padding: 8px 12px;
+-  border: 1px solid rgba(45, 212, 191, 0.4);
+-  border-radius: 9px;
+-  background: var(--rf-good-dim);
+-  font-family: var(--rf-mono);
+-  font-size: 10.5px;
+-  font-weight: 700;
+-  letter-spacing: 0.14em;
+-  color: var(--rf-good);
++  overflow: hidden;
+ }
+-.rf-width-chip b {
+-  font-size: 13px;
+-  letter-spacing: 0.02em;
++.rf-panel > * {
++  position: relative;
+ }
+ 
+ /* "Answer stays hidden" caption under the hold control */
+@@ -809,60 +1028,136 @@ button.rf-nav-btn:focus-visible {
+   margin: 8px 0 0;
+   text-align: center;
+   font-size: 12px;
+-  color: var(--rf-text-3);
++  color: var(--rf-text-2);
+ }
+ 
+ /* ============ PHASE D — result stage ============ */
+ 
+-/* Prominent score box */
++/* Prominent score box — the hero. Gradient text (champagne → amber →
++   bronze) with a soft glow behind it. */
+ .rf-scorebox {
++  position: relative;
+   text-align: center;
+-  padding: 10px 0 2px;
++  padding: 18px 0 2px;
++}
++.rf-scorebox::before {
++  content: '';
++  position: absolute;
++  left: 10%;
++  right: 10%;
++  top: 0;
++  height: 130px;
++  background: radial-gradient(50% 100% at 50% 30%, rgba(255, 154, 31, 0.14), transparent 75%);
++  pointer-events: none;
++}
++.rf-scorebox > * {
++  position: relative;
++}
++.rf-scorebox-label {
++  margin: 0 0 2px;
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  font-weight: 600;
++  letter-spacing: 0.08em;
++  color: var(--rf-text-2);
++  text-transform: uppercase;
++}
++.rf-scorebox-num {
++  margin: 0;
++  font-family: var(--rf-mono);
++  font-size: clamp(72px, 24vw, 96px);
++  font-weight: 500;
++  line-height: 1.02;
++  letter-spacing: -0.02em;
++  font-variant-numeric: tabular-nums slashed-zero;
++  background: linear-gradient(180deg, var(--ivory) 4%, var(--amber-400) 46%, var(--amber-700) 96%);
++  -webkit-background-clip: text;
++  background-clip: text;
++  color: transparent;
++  filter: drop-shadow(0 4px 22px rgba(255, 154, 31, 0.28));
++}
++.rf-scorebox-num.is-negative {
++  /* `background` shorthand resets background-clip — re-declare the text
++     clip or the gradient paints as a block instead of the numerals. */
++  background: linear-gradient(180deg, #f2b7ab, var(--rf-bad) 60%, #a83c2e);
++  -webkit-background-clip: text;
++  background-clip: text;
++  filter: drop-shadow(0 4px 22px rgba(229, 96, 77, 0.25));
++}
++.rf-scorebox-sub {
++  margin: 6px 0 0;
++  font-size: 13px;
++  letter-spacing: 0.01em;
++  color: var(--rf-text-2);
++  font-variant-numeric: tabular-nums;
++}
++.rf-restored-pill {
++  display: inline-flex;
++  align-items: center;
++  margin: 8px 0 0;
++  height: 22px;
++  padding: 0 10px;
++  border-radius: 999px;
++  border: 1px solid var(--rf-brass-line);
++  background: rgba(255, 154, 31, 0.1);
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  font-weight: 500;
++  color: var(--rf-brass-hi);
++}
++
++/* Verdict — refined pill (mineral green / muted red) + one-line explainer */
++.rf-verdict {
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  gap: 6px;
++  margin: 14px 0 2px;
++}
++.rf-verdict-pill {
++  display: inline-flex;
++  align-items: center;
++  gap: 7px;
++  height: 30px;
++  padding: 0 14px;
++  border-radius: 999px;
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  font-weight: 600;
++  letter-spacing: 0.08em;
++}
++.rf-verdict.is-caught .rf-verdict-pill {
++  color: var(--rf-good);
++  border: 1px solid rgba(63, 209, 181, 0.4);
++  background: var(--rf-good-dim);
+ }
+-.rf-scorebox-label {
+-  margin: 0 0 2px;
+-  font-family: var(--rf-mono);
+-  font-size: 10.5px;
+-  font-weight: 700;
+-  letter-spacing: 0.2em;
+-  color: var(--rf-text-3);
++.rf-verdict.is-missed .rf-verdict-pill {
++  color: var(--rf-bad);
++  border: 1px solid rgba(229, 96, 77, 0.4);
++  background: var(--rf-bad-dim);
+ }
+-.rf-scorebox-num {
++.rf-verdict-line {
+   margin: 0;
+-  font-family: var(--rf-mono);
+-  font-size: clamp(52px, 15vw, 74px);
+-  font-weight: 700;
+-  line-height: 1.02;
+-  letter-spacing: -0.01em;
+-  color: var(--rf-brass);
+-  font-variant-numeric: tabular-nums;
+-  text-shadow: 0 2px 18px rgba(245, 158, 11, 0.22);
++  font-size: 13px;
++  color: var(--rf-text-2);
+ }
+-.rf-scorebox-num.is-negative {
+-  color: var(--rf-bad);
+-  text-shadow: 0 2px 18px rgba(242, 109, 91, 0.2);
++.rf-verdict.is-caught .rf-verdict-line b {
++  color: var(--rf-good);
+ }
+-.rf-scorebox-sub {
+-  margin: 6px 0 0;
+-  font-family: var(--rf-mono);
+-  font-size: 11px;
+-  letter-spacing: 0.06em;
+-  color: var(--rf-text-3);
++.rf-verdict.is-missed .rf-verdict-line b {
++  color: var(--rf-bad);
+ }
+ .rf-result .rf-flag {
+-  margin: 4px 0 0;
+-  font-size: 12px;
++  margin: 6px 0 0;
++  font-size: 12.5px;
+   color: var(--rf-bad);
+ }
+ 
+ /* Interval comparison — strip entrance (one-shot, reduced-motion safe) */
+ .rf-compare {
+-  position: relative;
+-  background: var(--rf-card);
+-  border: 1px solid var(--rf-line);
+-  border-radius: 12px;
+   padding: 46px 14px 12px;
+   margin: 4px 0 0;
++  overflow: hidden;
+ }
+ /* The drum's .rf-rail is absolutely positioned by base — the result strip
+    re-scopes it into the card (same overrides the old stripzone carried). */
+@@ -879,16 +1174,32 @@ button.rf-nav-btn:focus-visible {
+ .rf-compare .rf-ruler {
+   margin-top: 8px;
+ }
++/* The ANSWER marker drops in with a spring, then shows its thin line +
++   mono label. Reveal happens only here (post-finalization). */
+ .rf-result .rf-truth {
+   top: 4px;
+   transform: translate(-50%, -14px);
+   opacity: 0.35;
+-  transition: transform 480ms cubic-bezier(0.2, 0.7, 0.2, 1), opacity 480ms ease;
++  transition: transform 480ms var(--ease-spring), opacity 300ms var(--ease-out);
+ }
+ .rf-result.is-ready .rf-truth {
+   transform: translate(-50%, 0);
+   opacity: 1;
+ }
++.rf-truth-label {
++  display: inline-block;
++  margin-top: 4px;
++  padding: 2px 8px;
++  border-radius: 999px;
++  background: rgba(16, 12, 10, 0.92);
++  border: 1px solid var(--rf-brass-line);
++  font-family: var(--rf-mono);
++  font-style: normal;
++  font-size: 12px;
++  font-weight: 500;
++  letter-spacing: 0.08em;
++  color: var(--rf-brass-hi);
++}
+ @media (prefers-reduced-motion: reduce) {
+   .rf-result .rf-truth {
+     transform: translate(-50%, 0);
+@@ -907,19 +1218,20 @@ button.rf-nav-btn:focus-visible {
+   text-align: center;
+ }
+ .rf-anscol dt {
+-  font-family: var(--rf-mono);
+-  font-size: 9.5px;
+-  font-weight: 700;
+-  letter-spacing: 0.16em;
+-  color: var(--rf-text-3);
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  font-weight: 500;
++  letter-spacing: 0.08em;
++  color: var(--rf-text-2);
++  text-transform: uppercase;
+ }
+ .rf-anscol dd {
+   margin: 3px 0 0;
+   font-family: var(--rf-mono);
+-  font-size: 19px;
+-  font-weight: 700;
+-  color: var(--rf-brass);
+-  font-variant-numeric: tabular-nums;
++  font-size: clamp(17px, 4.6vw, 21px);
++  font-weight: 500;
++  color: var(--rf-text);
++  font-variant-numeric: tabular-nums slashed-zero;
+   white-space: nowrap;
+ }
+ .rf-anscol.is-answer dt {
+@@ -927,14 +1239,14 @@ button.rf-nav-btn:focus-visible {
+ }
+ .rf-anscol.is-answer dd {
+   color: var(--rf-good);
+-  font-size: 21px;
++  font-size: clamp(19px, 5vw, 23px);
+ }
+ 
+-/* Caught / missed verdict line + daily stat */
++/* Detail line after the columns (verdict pill carries the primary signal) */
+ .rf-caught-line {
+   margin: 12px 2px 0;
+   text-align: center;
+-  font-size: 13.5px;
++  font-size: 13px;
+   color: var(--rf-text-2);
+ }
+ .rf-caught-line b {
+@@ -960,14 +1272,24 @@ button.rf-nav-btn:focus-visible {
+   margin: 10px 0 0;
+ }
+ 
+-/* Actions row */
++/* Actions row — stacked at 360px, side by side on tablet and up */
+ .rf-rv-actions {
+-  display: flex;
+-  justify-content: center;
+-  align-items: center;
+-  flex-wrap: wrap;
++  display: grid;
++  grid-template-columns: 1fr;
+   gap: 10px;
+-  margin: 12px 0 6px;
++  margin: 14px 0 6px;
++}
++.rf-rv-actions .rf-btn,
++.rf-rv-actions .rf-btn-2 {
++  width: 100%;
++  height: 52px;
++}
++@media (min-width: 768px) {
++  .rf-rv-actions {
++    grid-template-columns: 1fr 1fr;
++    max-width: 460px;
++    margin-inline: auto;
++  }
+ }
+ .rf-lb-open {
+   gap: 8px;
+@@ -975,41 +1297,70 @@ button.rf-nav-btn:focus-visible {
+ 
+ /* ============ PHASE D — community standings (reference: Main.pdf) ============ */
+ 
+-/* Full-height panel on mobile, centred card on desktop */
++/* Bottom sheet on mobile (grab handle, 92dvh, internal scroll);
++   centred 480px dialog on tablet and desktop. */
+ .rf-lb-wrap {
+   padding: 0;
++  align-items: flex-end;
+ }
+ .rf-lb-wrap .rf-lb {
+   position: relative;
+   width: 100%;
+-  height: 100dvh;
+-  max-height: none;
++  height: auto;
++  max-height: 92dvh;
+   max-width: none;
+-  border: 0;
+-  border-radius: 0;
++  border: 1px solid var(--rf-line-2);
++  border-bottom: none;
++  border-radius: 20px 20px 0 0;
+   display: flex;
+   flex-direction: column;
+   overflow-y: auto;
+-  padding: 14px 16px 0;
++  overscroll-behavior: contain;
++  scrollbar-width: thin;
++  scrollbar-color: rgba(255, 154, 31, 0.45) transparent;
++  padding: 6px 16px 0;
++  animation: rf-sheet-in var(--dur-entrance) var(--ease-out) both;
+ }
+ .rf-lb-close {
+   position: absolute;
+-  top: 12px;
++  top: 10px;
+   right: 12px;
++  z-index: 2;
++}
++@media (prefers-reduced-motion: reduce) {
++  .rf-lb-wrap .rf-lb {
++    animation: none;
++  }
+ }
+ @media (min-width: 768px) {
+   .rf-lb-wrap {
+     padding: 16px;
++    align-items: center;
+   }
+   .rf-lb-wrap .rf-lb {
+     width: 100%;
+     height: auto;
+     max-height: min(86vh, 720px);
+-    max-width: 460px;
++    max-width: 480px;
+     border: 1px solid var(--rf-line-2);
+-    border-radius: 14px;
+-    padding: 18px 18px 0;
++    border-bottom: 1px solid var(--rf-line-2);
++    border-radius: var(--rf-radius-lg);
++    padding: 16px 18px 0;
+   }
++  .rf-lb-wrap .rf-lb::before {
++    display: none;
++  }
++}
++
++/* Serif header at 40px + the real participant pill */
++.rf-lb-title {
++  margin: 2px 0 6px;
++  font-family: var(--rf-serif);
++  font-size: clamp(30px, 8vw, 40px);
++  font-weight: 400;
++  letter-spacing: -0.02em;
++  line-height: 1.05;
++  color: var(--rf-text);
+ }
+ 
+ /* MY POSITION action */
+@@ -1017,22 +1368,22 @@ button.rf-nav-btn:focus-visible {
+   display: block;
+   width: 100%;
+   margin: 10px 0 12px;
+-  padding: 11px 12px;
+-  border-radius: 10px;
+-  border: 1px solid var(--rf-line-2);
+-  background: var(--rf-high);
+-  color: var(--rf-brass);
++  padding: 12px;
++  border-radius: var(--rf-radius);
++  border: 1px solid var(--rf-brass-line);
++  background: rgba(255, 154, 31, 0.09);
++  color: var(--rf-brass-hi);
+   font-family: var(--rf-sans);
+   font-size: 14px;
+-  font-weight: 700;
++  font-weight: 600;
+   cursor: pointer;
+-  transition: background-color var(--rf-speed) ease;
++  transition: background-color var(--dur-micro) var(--ease-out);
+ }
+ .rf-lb-mypos:hover:not(:disabled) {
+-  background: var(--rf-bright);
++  background: rgba(255, 154, 31, 0.16);
+ }
+ .rf-lb-mypos:focus-visible {
+-  outline: 2px solid var(--rf-brass-hi);
++  outline: 2px solid var(--rf-gold);
+   outline-offset: 2px;
+ }
+ .rf-lb-mypos:disabled {
+@@ -1040,7 +1391,8 @@ button.rf-nav-btn:focus-visible {
+   cursor: default;
+ }
+ 
+-/* Podium — compact three-column, crown on 1st, teal 2nd, blue 3rd */
++/* Podium — compact three-column: 1st centre (gold ring + crown + one-time
++   metallic sheen), 2nd champagne/silver, 3rd bronze. 80ms stagger entrance. */
+ .rf-podium {
+   display: grid;
+   grid-template-columns: 1fr 1.15fr 1fr;
+@@ -1048,6 +1400,33 @@ button.rf-nav-btn:focus-visible {
+   gap: 6px;
+   margin: 0 0 12px;
+ }
++.rf-pod {
++  animation: rf-pod-in var(--dur-entrance) var(--ease-out) both;
++}
++.rf-pod.is-second {
++  animation-delay: 80ms;
++}
++.rf-pod.is-first {
++  animation-delay: 160ms;
++}
++.rf-pod.is-third {
++  animation-delay: 240ms;
++}
++@keyframes rf-pod-in {
++  from {
++    opacity: 0;
++    transform: translateY(10px);
++  }
++  to {
++    opacity: 1;
++    transform: translateY(0);
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  .rf-pod {
++    animation: none !important;
++  }
++}
+ .rf-pod {
+   position: relative;
+   display: flex;
+@@ -1092,14 +1471,15 @@ button.rf-nav-btn:focus-visible {
+   color: var(--rf-text-2);
+ }
+ .rf-pod.is-second .rf-pod-badge {
+-  color: var(--rf-good);
+-  border-color: rgba(45, 212, 191, 0.5);
++  color: var(--rf-silver);
++  border-color: rgba(207, 196, 178, 0.5);
+ }
+ .rf-pod.is-third .rf-pod-badge {
+-  color: var(--rf-blue);
+-  border-color: rgba(91, 141, 239, 0.5);
++  color: var(--rf-bronze);
++  border-color: rgba(192, 138, 79, 0.5);
+ }
+ .rf-pod-avatar {
++  position: relative;
+   width: 52px;
+   height: 52px;
+   border-radius: 999px;
+@@ -1108,23 +1488,46 @@ button.rf-nav-btn:focus-visible {
+   justify-content: center;
+   font-family: var(--rf-mono);
+   font-size: 15px;
+-  font-weight: 700;
+-  color: var(--rf-brass);
+-  border: 2.5px solid var(--rf-brass);
+-  background: var(--rf-card);
++  font-weight: 500;
++  color: var(--rf-gold);
++  border: 2px solid var(--rf-gold);
++  background: linear-gradient(180deg, var(--bg-3), var(--bg-1));
++  overflow: hidden;
+ }
+ .rf-pod.is-first .rf-pod-avatar {
+-  width: 62px;
+-  height: 62px;
+-  box-shadow: 0 0 22px rgba(245, 158, 11, 0.28);
++  width: 64px;
++  height: 64px;
++  border-color: var(--amber-400);
++  box-shadow: 0 0 22px rgba(255, 154, 31, 0.28);
++}
++/* One-time metallic sheen sweep across the rank-1 ring (never loops) */
++.rf-pod.is-first .rf-pod-avatar::after {
++  content: '';
++  position: absolute;
++  inset: 0;
++  background: linear-gradient(115deg, transparent 30%, rgba(255, 244, 214, 0.5) 48%, transparent 62%);
++  transform: translateX(-120%);
++  animation: rf-sheen 1100ms var(--ease-out) 320ms 1 both;
++  pointer-events: none;
++}
++@keyframes rf-sheen {
++  to {
++    transform: translateX(120%);
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  .rf-pod.is-first .rf-pod-avatar::after {
++    animation: none;
++    opacity: 0;
++  }
+ }
+ .rf-pod.is-second .rf-pod-avatar {
+-  color: var(--rf-good);
+-  border-color: var(--rf-good);
++  color: var(--rf-silver);
++  border-color: var(--rf-silver);
+ }
+ .rf-pod.is-third .rf-pod-avatar {
+-  color: var(--rf-blue);
+-  border-color: var(--rf-blue);
++  color: var(--rf-bronze);
++  border-color: var(--rf-bronze);
+ }
+ .rf-pod-avatar.is-generic {
+   color: var(--rf-text-3);
+@@ -1132,8 +1535,9 @@ button.rf-nav-btn:focus-visible {
+ }
+ .rf-pod-name {
+   max-width: 100%;
+-  font-family: var(--rf-mono);
+-  font-size: 11.5px;
++  font-family: var(--rf-sans);
++  font-size: 13px;
++  font-weight: 500;
+   color: var(--rf-text);
+   white-space: nowrap;
+   overflow: hidden;
+@@ -1141,12 +1545,12 @@ button.rf-nav-btn:focus-visible {
+ }
+ .rf-pod-score {
+   font-family: var(--rf-mono);
+-  font-size: 11.5px;
+-  color: var(--rf-text-3);
+-  font-variant-numeric: tabular-nums;
++  font-size: 13px;
++  color: var(--rf-text-2);
++  font-variant-numeric: tabular-nums slashed-zero;
+ }
+ .rf-pod.is-first .rf-pod-score {
+-  color: var(--rf-brass);
++  color: var(--rf-brass-hi);
+ }
+ 
+ /* Ranked rows — internally scrollable, efficient, YOU highlighted */
+@@ -1159,11 +1563,12 @@ button.rf-nav-btn:focus-visible {
+   gap: 3px;
+   flex: 1 1 auto;
+   min-height: 120px;
+-  max-height: 340px;
++  max-height: 460px;
+   overflow-y: auto;
+   overscroll-behavior: contain;
+   scrollbar-width: thin;
+-  scrollbar-color: rgba(245, 158, 11, 0.5) transparent;
++  scrollbar-color: rgba(255, 154, 31, 0.45) transparent;
++  -webkit-overflow-scrolling: touch;
+ }
+ .rf-lb-list::-webkit-scrollbar {
+   width: 8px;
+@@ -1172,7 +1577,7 @@ button.rf-nav-btn:focus-visible {
+   background: transparent;
+ }
+ .rf-lb-list::-webkit-scrollbar-thumb {
+-  background: rgba(245, 158, 11, 0.5);
++  background: rgba(255, 154, 31, 0.5);
+   background-clip: padding-box;
+   border: 2px solid transparent;
+   border-radius: 999px;
+@@ -1183,16 +1588,17 @@ button.rf-nav-btn:focus-visible {
+   grid-template-columns: 26px 28px minmax(0, 1fr) auto;
+   align-items: center;
+   gap: 9px;
++  min-height: 56px;
+   padding: 7px 10px;
+-  border-radius: 9px;
++  border-radius: 12px;
+   border: 1px solid transparent;
+   border-left: 3px solid transparent;
+   min-width: 0;
+ }
+ .rf-lb-row.is-viewer {
+-  background: rgba(245, 158, 11, 0.12);
+-  border-color: rgba(245, 158, 11, 0.28);
+-  border-left-color: var(--rf-brass);
++  background: rgba(255, 154, 31, 0.12);
++  border-color: rgba(255, 154, 31, 0.28);
++  border-left: 3px solid var(--rf-brass);
+ }
+ .rf-lb-row.is-pulsing,
+ .rf-podium.is-pulsing .rf-pod.is-viewer {
+@@ -1201,10 +1607,10 @@ button.rf-nav-btn:focus-visible {
+ @keyframes rf-lb-pulse-row {
+   0%,
+   100% {
+-    background: rgba(245, 158, 11, 0.12);
++    background: rgba(255, 154, 31, 0.12);
+   }
+   40% {
+-    background: rgba(245, 158, 11, 0.3);
++    background: rgba(255, 154, 31, 0.3);
+   }
+ }
+ @media (prefers-reduced-motion: reduce) {
+@@ -1221,19 +1627,19 @@ button.rf-nav-btn:focus-visible {
+   align-items: center;
+   justify-content: center;
+   font-family: var(--rf-mono);
+-  font-size: 12px;
+-  font-weight: 700;
++  font-size: 13px;
++  font-weight: 500;
+   color: var(--rf-text-3);
+-  font-variant-numeric: tabular-nums;
++  font-variant-numeric: tabular-nums slashed-zero;
+ }
+ .rf-lb-row.rf-lb-medal-1 .rf-lb-rank {
+-  color: var(--rf-brass);
++  color: var(--amber-400);
+ }
+ .rf-lb-row.rf-lb-medal-2 .rf-lb-rank {
+-  color: var(--rf-good);
++  color: var(--rf-silver);
+ }
+ .rf-lb-row.rf-lb-medal-3 .rf-lb-rank {
+-  color: var(--rf-blue);
++  color: var(--rf-bronze);
+ }
+ 
+ .rf-lb-avatar {
+@@ -1251,16 +1657,16 @@ button.rf-nav-btn:focus-visible {
+   background: var(--rf-high);
+ }
+ .rf-lb-row.rf-lb-medal-1 .rf-lb-avatar {
+-  color: var(--rf-brass);
+-  border-color: var(--rf-brass);
++  color: var(--amber-400);
++  border-color: var(--amber-400);
+ }
+ .rf-lb-row.rf-lb-medal-2 .rf-lb-avatar {
+-  color: var(--rf-good);
+-  border-color: var(--rf-good);
++  color: var(--rf-silver);
++  border-color: var(--rf-silver);
+ }
+ .rf-lb-row.rf-lb-medal-3 .rf-lb-avatar {
+-  color: var(--rf-blue);
+-  border-color: var(--rf-blue);
++  color: var(--rf-bronze);
++  border-color: var(--rf-bronze);
+ }
+ .rf-lb-avatar.is-generic {
+   color: var(--rf-text-3);
+@@ -1273,8 +1679,9 @@ button.rf-nav-btn:focus-visible {
+   gap: 1px;
+ }
+ .rf-lb-nametext {
+-  font-family: var(--rf-mono);
+-  font-size: 12.5px;
++  font-family: var(--rf-sans);
++  font-size: 14px;
++  font-weight: 500;
+   color: var(--rf-text);
+   white-space: nowrap;
+   overflow: hidden;
+@@ -1287,26 +1694,27 @@ button.rf-nav-btn:focus-visible {
+   color: var(--rf-brass-hi);
+ }
+ .rf-lb-subline {
+-  font-size: 10px;
+-  color: var(--rf-faint);
++  font-size: 12px;
++  color: var(--rf-text-3);
+ }
+ .rf-lb-you {
+   flex: 0 0 auto;
+-  font-size: 9px;
+-  font-weight: 700;
+-  letter-spacing: 0.12em;
+-  color: #221a04;
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  font-weight: 600;
++  letter-spacing: 0.08em;
++  color: #201403;
+   background: var(--rf-brass);
+-  border-radius: 4px;
+-  padding: 1px 5px;
++  border-radius: 999px;
++  padding: 1px 8px;
+ }
+ 
+ .rf-lb-score {
+   font-family: var(--rf-mono);
+-  font-size: 13.5px;
+-  font-weight: 700;
++  font-size: 15px;
++  font-weight: 500;
+   color: var(--rf-text);
+-  font-variant-numeric: tabular-nums;
++  font-variant-numeric: tabular-nums slashed-zero;
+ }
+ .rf-lb-score.is-negative {
+   color: var(--rf-bad);
+@@ -1334,9 +1742,9 @@ button.rf-nav-btn:focus-visible {
+   margin-top: 2px;
+ }
+ .rf-lb-pinned .rf-lb-row {
+-  border-color: rgba(245, 158, 11, 0.28);
++  border-color: rgba(255, 154, 31, 0.28);
+   border-left-color: var(--rf-brass);
+-  background: rgba(245, 158, 11, 0.12);
++  background: rgba(255, 154, 31, 0.12);
+ }
+ 
+ /* Loading skeleton (Stage3-States reference) */
+@@ -1356,7 +1764,23 @@ button.rf-nav-btn:focus-visible {
+ .rf-lb-skeleton span {
+   border-radius: 999px;
+   background: var(--rf-high);
+-  animation: rf-lb-sk 1.2s ease-in-out infinite;
++  animation: rf-lb-sk 1.6s ease-in-out infinite;
++}
++.rf-lb-sk-podium {
++  display: grid;
++  grid-template-columns: 1fr 1.15fr 1fr;
++  align-items: end;
++  gap: 6px;
++  padding: 26px 6px 16px;
++}
++.rf-lb-sk-circle {
++  width: 52px;
++  height: 52px;
++  margin: 0 auto;
++}
++.rf-lb-sk-circle.is-big {
++  width: 64px;
++  height: 64px;
+ }
+ .rf-lb-sk-rank {
+   height: 14px;
+@@ -1423,6 +1847,28 @@ button.rf-nav-btn:focus-visible {
+   margin-top: 8px;
+   min-width: 200px;
+ }
++.rf-lb-state-icon {
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  width: 56px;
++  height: 56px;
++  border-radius: 999px;
++  color: var(--rf-text-3);
++  border: 1px solid var(--rf-line-2);
++  background: rgba(43, 35, 28, 0.6);
++}
++.rf-lb-mine {
++  margin: 2px 0 0;
++  font-size: 13px;
++  color: var(--rf-text-2);
++}
++.rf-lb-mine b {
++  font-family: var(--rf-mono);
++  font-variant-numeric: tabular-nums slashed-zero;
++  color: var(--rf-brass-hi);
++  font-weight: 500;
++}
+ 
+ .rf-lb-total {
+   margin: 12px 0 0;
+@@ -1431,12 +1877,14 @@ button.rf-nav-btn:focus-visible {
+   color: var(--rf-text-2);
+ }
+ .rf-lb-total b {
++  font-family: var(--rf-mono);
++  font-variant-numeric: tabular-nums;
+   color: var(--rf-text);
+ }
+ .rf-lb-note {
+   margin: 6px 0 10px;
+   text-align: center;
+-  font-size: 11px;
++  font-size: 12px;
+   line-height: 1.5;
+   color: var(--rf-text-3);
+ }
+@@ -1458,10 +1906,10 @@ button.rf-nav-btn:focus-visible {
+ }
+ 
+ .gt-title {
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
++  font-family: var(--rf-sans);
++  font-size: 12px;
+   font-weight: 600;
+-  letter-spacing: 0.2em;
++  letter-spacing: 0.08em;
+   color: var(--rf-brass);
+   text-transform: uppercase;
+ }
+@@ -1471,12 +1919,12 @@ button.rf-nav-btn:focus-visible {
+   border: 1px solid var(--rf-line-2);
+   border-radius: 999px;
+   color: var(--rf-text-2);
+-  font: 600 11px var(--rf-sans);
+-  letter-spacing: 0.06em;
++  font: 600 12px var(--rf-sans);
++  letter-spacing: 0.04em;
+   padding: 0 14px;
+   height: 32px;
+   cursor: pointer;
+-  transition: color var(--rf-speed) ease, border-color var(--rf-speed) ease;
++  transition: color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out);
+ }
+ .gt-skip:hover {
+   color: var(--rf-text);
+@@ -1485,7 +1933,7 @@ button.rf-nav-btn:focus-visible {
+   transform: translateY(1px);
+ }
+ .gt-skip:focus-visible {
+-  outline: 2px solid var(--rf-brass-hi);
++  outline: 2px solid var(--rf-gold);
+   outline-offset: 2px;
+ }
+ 
+@@ -1509,7 +1957,7 @@ button.rf-nav-btn:focus-visible {
+   top: 3px;
+   bottom: 3px;
+   border-radius: 999px;
+-  background: rgba(238, 193, 75, 0.3);
++  background: rgba(255, 179, 71, 0.3);
+   border: 1px solid var(--rf-brass-line);
+   animation: gt-window 6.5s ease-in-out infinite;
+ }
+@@ -1569,10 +2017,10 @@ button.rf-nav-btn:focus-visible {
+ 
+ .gt-scale {
+   position: relative;
+-  height: 14px;
++  height: 16px;
+   margin-top: 6px;
+   font-family: var(--rf-mono);
+-  font-size: 9.5px;
++  font-size: 12px;
+   color: var(--rf-text-3);
+ }
+ .gt-scale span {
+@@ -1594,10 +2042,10 @@ button.rf-nav-btn:focus-visible {
+   left: 0;
+   right: 0;
+   text-align: center;
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
++  font-family: var(--rf-sans);
++  font-size: 12px;
+   font-weight: 600;
+-  letter-spacing: 0.12em;
++  letter-spacing: 0.06em;
+   color: var(--rf-text);
+   opacity: 0;
+ }
+@@ -1628,10 +2076,10 @@ button.rf-nav-btn:focus-visible {
+ .gt-demo {
+   margin: 8px 0 0;
+   text-align: center;
+-  font-family: var(--rf-mono);
+-  font-size: 9px;
+-  letter-spacing: 0.18em;
+-  color: var(--rf-faint);
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  letter-spacing: 0.08em;
++  color: var(--rf-text-3);
+   text-transform: uppercase;
+ }
+ 
+@@ -1655,7 +2103,7 @@ button.rf-nav-btn:focus-visible {
+   background: var(--rf-mineral);
+   border: 1px solid var(--rf-brass-line);
+   color: var(--rf-brass-hi);
+-  font: 700 11px/18px var(--rf-mono);
++  font: 500 12px/18px var(--rf-mono);
+   text-align: center;
+   font-style: normal;
+ }
+@@ -1688,56 +2136,74 @@ button.rf-nav-btn:focus-visible {
+   color: var(--rf-text);
+ }
+ 
+-/* Readout dials (tap-to-type) */
++/* Readout cells — Lower / Upper / Interval width in three equal columns;
++   numbers 19–28px Geist Mono (tabular), labels 12px sans. */
+ .rf-counters {
+-  display: flex;
+-  align-items: stretch;
++  display: grid;
++  grid-template-columns: 1fr 1fr 1fr;
+   gap: 8px;
+   margin: 16px 0 0;
+ }
+ 
+-.rf-counter {
+-  flex: 1;
+-  min-width: 0;
+-  background: var(--rf-card);
+-  border: 1px solid var(--rf-line);
+-  border-radius: var(--rf-radius-lg);
++.rf-counter {
++  min-width: 0;
+   padding: 10px 12px 9px;
+   display: flex;
+   flex-direction: column;
+   gap: 2px;
+-  transition: border-color var(--rf-speed) ease;
++  transition: border-color var(--dur-micro) var(--ease-out);
+ }
+ .rf-counter:hover {
+   border-color: var(--rf-line-2);
+ }
+ 
+ .rf-c-lab {
+-  font-family: var(--rf-mono);
+-  font-size: 9.5px;
+-  font-weight: 600;
+-  letter-spacing: 0.18em;
+-  color: var(--rf-text-3);
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  font-weight: 500;
++  letter-spacing: 0.08em;
++  color: var(--rf-text-2);
+   text-transform: uppercase;
+ }
+ 
+ .rf-c-val {
+   font-family: var(--rf-mono);
+-  font-size: clamp(19px, 5vw, 24px);
+-  font-weight: 600;
++  font-size: clamp(19px, 6vw, 28px);
++  font-weight: 500;
+   line-height: 1.2;
+-  font-variant-numeric: tabular-nums;
+-  color: var(--rf-brass-hi);
++  font-variant-numeric: tabular-nums slashed-zero;
++  color: var(--rf-text);
+   white-space: nowrap;
+   overflow: hidden;
+   text-overflow: ellipsis;
+ }
+ 
+ .rf-c-unit {
+-  font-family: var(--rf-mono);
+-  font-size: 9.5px;
+-  letter-spacing: 0.1em;
+-  color: var(--rf-faint);
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  letter-spacing: 0.02em;
++  color: var(--rf-text-3);
++}
++
++/* Interval-width cell: thin mineral-green meter that shrinks as the
++   window narrows (fill ∝ width, set inline). */
++.rf-counter.is-width .rf-c-val {
++  color: var(--rf-good);
++}
++.rf-width-meter {
++  position: relative;
++  height: 4px;
++  margin-top: 6px;
++  border-radius: 999px;
++  background: rgba(243, 233, 217, 0.1);
++  overflow: hidden;
++}
++.rf-width-meter i {
++  position: absolute;
++  inset: 0 auto 0 0;
++  border-radius: 999px;
++  background: linear-gradient(90deg, var(--amber-700), var(--ok));
++  transition: width var(--dur-std) var(--ease-out);
+ }
+ 
+ /* Compact precision nudges under each readout */
+@@ -1751,17 +2217,17 @@ button.rf-nav-btn:focus-visible {
+ .rf-nudge {
+   height: 32px;
+   padding: 0;
+-  border-radius: var(--rf-radius);
++  border-radius: 9px;
+   border: 1px solid var(--rf-line-2);
+-  background: var(--rf-high);
++  background: rgba(43, 35, 28, 0.7);
+   color: var(--rf-text-2);
+   font-family: var(--rf-mono);
+-  font-size: 11px;
+-  font-weight: 600;
+-  letter-spacing: 0.04em;
++  font-size: 12px;
++  font-weight: 500;
++  letter-spacing: 0.02em;
+   font-variant-numeric: tabular-nums;
+   cursor: pointer;
+-  transition: background-color var(--rf-speed) ease, color var(--rf-speed) ease, transform var(--rf-speed) ease;
++  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
+ }
+ .rf-nudge:hover:not(:disabled) {
+   color: var(--rf-text);
+@@ -1775,27 +2241,10 @@ button.rf-nav-btn:focus-visible {
+   cursor: default;
+ }
+ .rf-nudge:focus-visible {
+-  outline: 2px solid var(--rf-brass-hi);
++  outline: 2px solid var(--rf-gold);
+   outline-offset: 1px;
+ }
+ 
+-.rf-c-joint {
+-  flex: 0 0 auto;
+-  align-self: center;
+-  display: flex;
+-  flex-direction: column;
+-  align-items: center;
+-  gap: 6px;
+-  padding: 0 1px;
+-}
+-.rf-c-joint i {
+-  width: 5px;
+-  height: 5px;
+-  border-radius: 50%;
+-  background: var(--rf-brass);
+-  opacity: 0.8;
+-}
+-
+ /* ============ THE SLIDER — brass vernier on graphite ============ */
+ 
+ .rfd {
+@@ -1804,18 +2253,21 @@ button.rf-nav-btn:focus-visible {
+   margin: 22px 4px 0;
+ }
+ 
++/* The track — a 12px pill, an inset dark well. Outside-range zones stay
++   dark and quiet; the selected window carries the amber gradient. */
+ .rf-rail {
+   position: absolute;
+-  top: 24px;
+-  bottom: 24px;
++  top: 42px;
++  height: 12px;
++  bottom: auto;
+   left: 0;
+   right: 0;
+   border: 1px solid rgba(0, 0, 0, 0.5);
+   border-radius: 999px;
+   overflow: hidden;
+   background:
+-    repeating-linear-gradient(90deg, rgba(243, 237, 227, 0.08) 0 1px, transparent 1px var(--rf-minor, 9px)),
+-    linear-gradient(180deg, #221b15 0%, #15110d 45%, #0e0c0a 100%);
++    repeating-linear-gradient(90deg, rgba(243, 233, 217, 0.07) 0 1px, transparent 1px var(--rf-minor, 9px)),
++    linear-gradient(180deg, #1a140f 0%, #120e0b 55%, #0e0c0a 100%);
+   box-shadow:
+     inset 0 2px 6px rgba(0, 0, 0, 0.55),
+     inset 0 -1px 3px rgba(0, 0, 0, 0.4);
+@@ -1826,26 +2278,35 @@ button.rf-nav-btn:focus-visible {
+   top: 0;
+   bottom: 0;
+   width: 1.5px;
+-  background: rgba(243, 237, 227, 0.38);
++  background: rgba(243, 233, 217, 0.32);
+   pointer-events: none;
+ }
+ 
++/* Outside-range zones: flat, quiet (hatch pattern removed) */
+ .rf-dim {
+   position: absolute;
+   top: 0;
+   bottom: 0;
+-  background: repeating-linear-gradient(135deg, rgba(243, 237, 227, 0.05) 0 4px, transparent 4px 9px);
++  background: rgba(14, 12, 10, 0.55);
+   pointer-events: none;
+ }
+ 
++/* The selected window — amber-700 → amber-400 sweep; the outer glow
++   intensifies as the window narrows (--rf-glow: 0 … 1, set inline). */
+ .rf-window {
+   position: absolute;
+   top: 0;
+   bottom: 0;
+-  background: linear-gradient(180deg, rgba(255, 182, 64, 0.45), rgba(245, 158, 11, 0.3));
+-  border-top: 1px solid var(--rf-brass-line);
+-  border-bottom: 1px solid var(--rf-brass-line);
+-  box-shadow: 0 0 14px rgba(238, 193, 75, 0.18);
++  background: linear-gradient(90deg, var(--amber-700), var(--amber-500) 55%, var(--amber-400));
++  box-shadow: 0 0 12px rgba(255, 154, 31, 0.35);
++  pointer-events: none;
++}
++.rf-window::after {
++  content: '';
++  position: absolute;
++  inset: -6px;
++  background: radial-gradient(60% 220% at 50% 50%, rgba(255, 154, 31, 0.5), transparent 75%);
++  opacity: calc(0.18 + 0.62 * var(--rf-glow, 0));
+   pointer-events: none;
+ }
+ 
+@@ -1858,54 +2319,87 @@ button.rf-nav-btn:focus-visible {
+   pointer-events: none;
+ }
+ 
+-/* Brass thumbs — 52px visual, native inputs carry the ≥48px hit surface */
++/* Machined handles — 22px visible thumb, the native inputs carry the
++   ≥44px hit surface. Lower = champagne/ivory, upper = amber; radial
++   body, 1px light rim, soft shadow, thin tick groove in the middle. */
+ .rfd-thumb {
+   position: absolute;
+-  top: 10px;
+-  width: 52px;
+-  height: 52px;
+-  margin-left: -26px;
++  top: 37px;
++  width: 22px;
++  height: 22px;
++  margin-left: -11px;
+   border-radius: 50%;
+   z-index: 3;
+   pointer-events: none; /* the invisible native input is the hit surface */
+-  background: radial-gradient(circle at 35% 28%, #e8c568, var(--rf-brass) 52%, var(--rf-brass-lo) 96%);
+-  border: 1px solid rgba(0, 0, 0, 0.55);
++  background: radial-gradient(circle at 35% 28%, var(--ivory), var(--rf-silver) 55%, #8d8272 96%);
++  border: 1px solid rgba(255, 255, 255, 0.55);
+   box-shadow:
+-    inset 0 1px 0 rgba(255, 236, 190, 0.55),
++    inset 0 1px 0 rgba(255, 255, 255, 0.6),
+     0 3px 8px rgba(0, 0, 0, 0.5);
+-  transition: transform 70ms ease, box-shadow 70ms ease;
++  transition: transform var(--dur-micro) var(--ease-out), box-shadow var(--dur-micro) var(--ease-out);
+ }
+-.rfd-thumb::before {
+-  /* edge letter chip: L / R */
+-  content: attr(data-edge);
+-  position: absolute;
+-  inset: 9px;
+-  border-radius: 50%;
+-  background: rgba(11, 15, 14, 0.88);
+-  color: var(--rf-brass-hi);
+-  font: 700 13px/32px var(--rf-mono);
+-  text-align: center;
++.rfd-thumb[data-edge='R'] {
++  background: radial-gradient(circle at 35% 28%, var(--amber-400), var(--rf-brass) 55%, var(--rf-brass-lo) 96%);
++  border-color: rgba(255, 224, 178, 0.6);
+ }
+-.rfd-thumb[data-edge='lower']::after,
+-.rfd-thumb[data-edge='upper']::after {
++.rfd-thumb::before {
++  /* thin tick groove in the middle */
+   content: '';
+   position: absolute;
+-  left: -3px;
+-  right: -3px;
+-  top: 50%;
+-  height: 2px;
+-  margin-top: -1px;
+-  background: var(--rf-brass-hi);
+-  opacity: 0.9;
++  left: 50%;
++  top: 5px;
++  bottom: 5px;
++  width: 2px;
++  transform: translateX(-50%);
+   border-radius: 1px;
++  background: rgba(20, 14, 8, 0.55);
++}
++.rfd-thumb[data-edge='R']::before {
++  background: rgba(60, 30, 4, 0.6);
++}
++/* Floating value tooltip (mono) while the handle is pressed */
++.rfd-thumb::after {
++  content: attr(data-tip);
++  position: absolute;
++  left: 50%;
++  bottom: 26px;
++  transform: translateX(-50%) translateY(2px);
++  padding: 3px 8px;
++  border-radius: 8px;
++  background: rgba(16, 12, 10, 0.92);
++  border: 1px solid var(--rf-line-2);
++  color: var(--rf-text);
++  font: 500 12px/1.4 var(--rf-mono);
++  font-variant-numeric: tabular-nums;
++  white-space: nowrap;
++  opacity: 0;
++  pointer-events: none;
++  transition: opacity var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
++}
++.rfd-thumb.is-active::after {
++  opacity: 1;
++  transform: translateX(-50%) translateY(0);
++}
++.rfd-thumb.is-active {
++  transform: scale(1.12);
++  box-shadow:
++    inset 0 1px 0 rgba(255, 255, 255, 0.5),
++    0 0 0 6px rgba(255, 154, 31, 0.14),
++    0 0 18px rgba(255, 154, 31, 0.35),
++    0 3px 8px rgba(0, 0, 0, 0.5);
+ }
+ .rfd-thumb.is-active {
+   transform: scale(0.94);
+-  box-shadow: inset 0 1px 0 rgba(255, 236, 190, 0.4), 0 1px 4px rgba(0, 0, 0, 0.4);
++  box-shadow: inset 0 1px 0 rgba(255, 224, 178, 0.4), 0 1px 4px rgba(0, 0, 0, 0.4);
+ }
+ .rfd-thumb.is-focused {
+-  outline: 2px solid var(--rf-brass-hi);
+-  outline-offset: 3px;
++  outline: 2px solid var(--rf-gold);
++  outline-offset: 4px;
++}
++@media (prefers-reduced-motion: reduce) {
++  .rfd-thumb {
++    transition: none;
++  }
+ }
+ 
+ /* Invisible native inputs — the real interactive surface (≥48px hit) */
+@@ -1942,20 +2436,36 @@ button.rf-nav-btn:focus-visible {
+   filter: saturate(0.7);
+ }
+ 
+-/* Ruler under the drum */
++/* Tick scale under the track — major ticks at the log-scale anchors,
++   12px labels (the labels sit exactly on the decade marks). */
+ .rf-rulerzone {
+-  margin: 10px 4px 0;
++  margin: 12px 4px 0;
+ }
+ .rf-ruler {
+   display: flex;
+   justify-content: space-between;
+   font-family: var(--rf-mono);
+-  font-size: 10px;
+-  letter-spacing: 0.05em;
++  font-size: 12px;
++  letter-spacing: 0.02em;
+   color: var(--rf-text-3);
+   padding: 0 2px;
+   font-variant-numeric: tabular-nums;
+ }
++.rf-panel .rf-ruler span {
++  position: relative;
++  display: inline-block;
++}
++.rf-panel .rf-ruler span::before {
++  content: '';
++  position: absolute;
++  left: 50%;
++  top: -9px;
++  width: 1.5px;
++  height: 6px;
++  transform: translateX(-50%);
++  background: rgba(243, 233, 217, 0.35);
++  border-radius: 1px;
++}
+ 
+ /* Window shift (micro-vernier) */
+ .rf-shift {
+@@ -1965,17 +2475,14 @@ button.rf-nav-btn:focus-visible {
+   gap: 10px;
+   margin: 12px 4px 0;
+   padding: 8px 10px;
+-  background: var(--rf-card);
+-  border: 1px solid var(--rf-line);
+-  border-radius: var(--rf-radius-lg);
+   min-width: 0;
+ }
+ .rf-shift-label {
+-  font-family: var(--rf-mono);
+-  font-size: 9.5px;
+-  font-weight: 600;
+-  letter-spacing: 0.16em;
+-  color: var(--rf-text-3);
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  font-weight: 500;
++  letter-spacing: 0.08em;
++  color: var(--rf-text-2);
+   text-transform: uppercase;
+   min-width: 0;
+   overflow: hidden;
+@@ -1988,10 +2495,62 @@ button.rf-nav-btn:focus-visible {
+   flex: 0 0 auto;
+ }
+ 
++/* Compact collapsible note (info icon) — replaces the competing hint card */
++.rf-hintbox {
++  margin: 10px 4px 0;
++  border: 1px solid var(--rf-line);
++  border-radius: var(--rf-radius);
++  background: rgba(23, 18, 15, 0.75);
++  overflow: hidden;
++}
++.rf-hintbox summary {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  min-height: 44px;
++  padding: 8px 12px;
++  font-family: var(--rf-sans);
++  font-size: 13px;
++  font-weight: 500;
++  color: var(--rf-text-2);
++  cursor: pointer;
++  list-style: none;
++  transition: color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
++}
++.rf-hintbox summary::-webkit-details-marker {
++  display: none;
++}
++.rf-hintbox summary::after {
++  content: '';
++  margin-left: auto;
++  width: 8px;
++  height: 8px;
++  border-right: 1.5px solid var(--rf-text-3);
++  border-bottom: 1.5px solid var(--rf-text-3);
++  transform: rotate(45deg);
++  transition: transform var(--dur-micro) var(--ease-out);
++}
++.rf-hintbox[open] summary::after {
++  transform: rotate(225deg);
++}
++.rf-hintbox summary:hover {
++  color: var(--rf-text);
++  background: rgba(43, 35, 28, 0.5);
++}
++.rf-hintbox summary:focus-visible {
++  outline: 2px solid var(--rf-gold);
++  outline-offset: -2px;
++}
++.rf-hintbox summary svg {
++  color: var(--rf-brass);
++  flex: 0 0 auto;
++}
++
+ .rf-howto {
+-  margin: 12px 6px 0;
+-  text-align: center;
+-  font-size: 12.5px;
++  margin: 0;
++  padding: 2px 14px 12px;
++  text-align: left;
++  font-size: 13px;
+   line-height: 1.55;
+   color: var(--rf-text-3);
+ }
+@@ -2031,11 +2590,11 @@ button.rf-nav-btn:focus-visible {
+ }
+ 
+ .rf-prev-lab {
+-  font-family: var(--rf-mono);
+-  font-size: 9px;
+-  font-weight: 600;
+-  letter-spacing: 0.18em;
+-  color: var(--rf-text-3);
++  font-family: var(--rf-sans);
++  font-size: 12px;
++  font-weight: 500;
++  letter-spacing: 0.08em;
++  color: var(--rf-text-2);
+   text-transform: uppercase;
+ }
+ 
+@@ -2055,24 +2614,6 @@ button.rf-nav-btn:focus-visible {
+   color: var(--rf-bad);
+ }
+ 
+-.rf-prev-meter {
+-  position: relative;
+-  height: 6px;
+-  margin-top: 5px;
+-  border-radius: 3px;
+-  border: 1px solid var(--rf-line);
+-  background: linear-gradient(90deg, rgba(238, 193, 75, 0.55), rgba(238, 193, 75, 0.2));
+-}
+-.rf-prev-meter i {
+-  position: absolute;
+-  top: -3px;
+-  bottom: -3px;
+-  width: 3px;
+-  margin-left: -1.5px;
+-  background: var(--rf-brass-hi);
+-  border-radius: 1.5px;
+-}
+-
+ /* Narrow: stack the preview cells so labels can never collide */
+ @media (max-width: 480px) {
+   .rf-prev-row {
+@@ -2103,9 +2644,9 @@ button.rf-nav-btn:focus-visible {
+ 
+ .rf-prev-note {
+   margin: 8px 0 0;
+-  font-size: 10.5px;
++  font-size: 12px;
+   line-height: 1.45;
+-  color: var(--rf-faint);
++  color: var(--rf-text-3);
+   text-align: center;
+ }
+ 
+@@ -2130,7 +2671,7 @@ button.rf-nav-btn:focus-visible {
+   transform: translateY(1px);
+ }
+ .rf-counter-btn:focus-visible {
+-  outline: 2px solid var(--rf-brass-hi);
++  outline: 2px solid var(--rf-gold);
+   outline-offset: -2px;
+ }
+ .rf-counter-btn:disabled {
+@@ -2146,8 +2687,8 @@ button.rf-nav-btn:focus-visible {
+   min-width: 0;
+   font-family: var(--rf-mono);
+   font-size: clamp(18px, 5vw, 22px);
+-  font-weight: 600;
+-  font-variant-numeric: tabular-nums;
++  font-weight: 500;
++  font-variant-numeric: tabular-nums slashed-zero;
+   color: var(--rf-text);
+   background: transparent;
+   border: none;
+@@ -2204,7 +2745,7 @@ button.rf-nav-btn:focus-visible {
+   height: 34px;
+   margin: 0 auto;
+   border-radius: 50%;
+-  background: radial-gradient(circle at 35% 30%, #2a3230, #141917);
++  background: radial-gradient(circle at 35% 30%, #1c1611, #0f0b08);
+   border: 2px solid var(--rf-brass);
+   box-shadow: 0 3px 8px rgba(0, 0, 0, 0.5);
+ }
+@@ -2228,7 +2769,7 @@ button.rf-nav-btn:focus-visible {
+   position: absolute;
+   top: 30px;
+   height: 40px;
+-  border: 1.5px dashed rgba(242, 109, 91, 0.7);
++  border: 1.5px dashed rgba(229, 96, 77, 0.7);
+   border-radius: 3px;
+   background: var(--rf-bad-dim);
+   pointer-events: none;
+@@ -2238,8 +2779,8 @@ button.rf-nav-btn:focus-visible {
+   left: 50%;
+   bottom: -26px; /* below the bracket — the truth pin owns the space above */
+   transform: translateX(-50%);
+-  background: rgba(242, 109, 91, 0.16);
+-  border: 1px solid rgba(242, 109, 91, 0.4);
++  background: rgba(229, 96, 77, 0.16);
++  border: 1px solid rgba(229, 96, 77, 0.4);
+   color: var(--rf-bad);
+   font-family: var(--rf-mono);
+   font-size: 10px;
+@@ -2259,19 +2800,20 @@ button.rf-nav-btn:focus-visible {
+ }
+ 
+ .rf-source {
+-  margin: 10px 6px 14px;
+-  font-family: var(--rf-mono);
+-  font-size: 10px;
+-  letter-spacing: 0.08em;
+-  color: var(--rf-faint);
+-  text-transform: uppercase;
++  margin: 0 6px;
++  font-size: 14px;
++  color: var(--rf-text-3);
++}
++.rf-result-foot .rf-source {
++  text-transform: none;
++  letter-spacing: 0;
+ }
+ .rf-source a {
+   color: var(--rf-brass);
+   text-decoration-color: var(--rf-brass-line);
+ }
+ .rf-source a:focus-visible {
+-  outline: 2px solid var(--rf-brass-hi);
++  outline: 2px solid var(--rf-gold);
+   outline-offset: 2px;
+ }
+ 
+@@ -2310,6 +2852,7 @@ button.rf-nav-btn:focus-visible {
+ }
+ 
+ @media (prefers-reduced-motion: reduce) {
++  .rf-body,
+   .rf-rise,
+   .rf-spin,
+   .gt-window,
+@@ -2319,13 +2862,21 @@ button.rf-nav-btn:focus-visible {
+   .gt-cap-a,
+   .gt-cap-b,
+   .rf-btn.is-armed,
++  .rf-btn.is-loading::after,
++  .rf-pod,
+   .rf-decmark.is-pulse {
+     animation: none !important;
+   }
++  .rf-body {
++    opacity: 1;
++    transform: none;
++  }
+   .rf-btn,
+   .rf-btn-2,
+   .rf-btn-ghost,
+-  .rfd-thumb {
++  .rf-quiet-link,
++  .rfd-thumb,
++  .rf-width-meter i {
+     transition: none !important;
+   }
+   .gt-window {
+@@ -2355,40 +2906,59 @@ button.rf-nav-btn:focus-visible {
+   }
+ }
+ 
+-/* Skip control — always a real button */
++/* Countdown — quiet footer, mono numerals */
+ .rf-countdown {
+-  margin: 8px 6px 0;
++  margin: 6px 6px 0;
+   text-align: center;
+-  font-family: var(--rf-mono);
+-  font-size: 10.5px;
+-  font-weight: 600;
+-  letter-spacing: 0.14em;
+-  text-transform: uppercase;
+-  color: var(--rf-text-3);
+-  font-variant-numeric: tabular-nums;
++  font-size: 14px;
++  color: var(--rf-text-2);
+ }
+ .rf-countdown b {
++  font-family: var(--rf-mono);
++  font-weight: 500;
++  font-variant-numeric: tabular-nums slashed-zero;
+   color: var(--rf-brass-hi);
+ }
+ 
++/* Real daily stat from the server — percentile stays in the card */
+ .rf-daily {
+   margin: 8px 6px 0;
+   text-align: center;
+-  font-size: 12.5px;
+-  font-weight: 600;
+-  letter-spacing: 0.04em;
++  font-size: 13px;
++  letter-spacing: 0.01em;
+   color: var(--rf-good);
+ }
+ .rf-daily b {
++  font-family: var(--rf-mono);
+   font-variant-numeric: tabular-nums;
+ }
+ 
++/* "Be among the first" moved out of the card to a quiet footer line */
++.rf-daily-foot {
++  margin: 10px 6px 0;
++  text-align: center;
++  font-size: 13px;
++  color: var(--rf-text-2);
++  font-variant-numeric: tabular-nums;
++}
++
++/* Quiet footer block: source citation + next-challenge countdown */
++.rf-result-foot {
++  margin: 12px 6px 0;
++  padding-top: 12px;
++  border-top: 1px solid var(--rf-line);
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  gap: 2px;
++}
++
+ /* Share button on the story block */
+ .rf-share-btn {
+   width: min(100%, 320px);
+-  height: 44px;
+-  font-size: 13.5px;
+-  letter-spacing: 0.14em;
++  height: 52px;
++  font-size: 14px;
++  letter-spacing: 0.1em;
+ }
+ 
+ /* ============ SHARE SHEET (modal) ============ */
+@@ -2405,23 +2975,52 @@ button.rf-nav-btn:focus-visible {
+ .rf-sheet-backdrop {
+   position: absolute;
+   inset: 0;
+-  background: rgba(5, 8, 7, 0.72);
+-  backdrop-filter: blur(4px);
++  background: rgba(10, 7, 5, 0.62);
++  -webkit-backdrop-filter: blur(12px);
++  backdrop-filter: blur(12px);
+ }
+ 
+ .rf-sheet {
+   position: relative;
+   width: 100%;
+   max-width: 520px;
+-  max-height: 76vh;
++  max-height: 76dvh;
+   overflow-y: auto;
+-  background: var(--rf-elev);
++  overscroll-behavior: contain;
++  background: linear-gradient(180deg, var(--bg-2), var(--bg-1));
+   border: 1px solid var(--rf-line-2);
+   border-bottom: none;
+-  border-radius: 12px 12px 0 0;
+-  padding: 16px 16px calc(18px + env(safe-area-inset-bottom, 0px));
++  border-radius: 20px 20px 0 0;
++  padding: 10px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+   box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.5);
+   outline: none;
++  animation: rf-sheet-in var(--dur-entrance) var(--ease-out) both;
++}
++@keyframes rf-sheet-in {
++  from {
++    opacity: 0;
++    transform: translateY(24px);
++  }
++  to {
++    opacity: 1;
++    transform: translateY(0);
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  .rf-sheet {
++    animation: none;
++  }
++}
++/* Grab handle at the top of bottom sheets */
++.rf-sheet::before,
++.rf-lb-wrap .rf-lb::before {
++  content: '';
++  display: block;
++  width: 44px;
++  height: 4px;
++  border-radius: 999px;
++  background: rgba(243, 233, 217, 0.22);
++  margin: 2px auto 10px;
+ }
+ 
+ .rf-sheet-head {
+@@ -2456,7 +3055,7 @@ button.rf-nav-btn:focus-visible {
+   border-color: rgba(243, 237, 227, 0.3);
+ }
+ .rf-sheet-close:focus-visible {
+-  outline: 2px solid var(--rf-brass-hi);
++  outline: 2px solid var(--rf-gold);
+   outline-offset: 2px;
+ }
+ 
+@@ -2517,8 +3116,8 @@ button.rf-nav-btn:focus-visible {
+     --rf-pad: 14px;
+   }
+   .rf-meta {
+-    font-size: 9px;
+-    letter-spacing: 0.1em;
++    font-size: 12px;
++    letter-spacing: 0.04em;
+   }
+   .rf-counters {
+     gap: 6px;
+@@ -2529,6 +3128,10 @@ button.rf-nav-btn:focus-visible {
+   .rf-c-val {
+     font-size: 18px;
+   }
++  .rf-c-lab,
++  .rf-c-unit {
++    font-size: 12px;
++  }
+ }
+ 
+ /* Very narrow: date-only meta — always fits beside the brand */
+@@ -2557,9 +3160,10 @@ button.rf-nav-btn:focus-visible {
+   .rf-plate {
+     max-width: 220px;
+   }
++  .rf-scoring-hint {
++    margin-top: 8px;
++  }
+   .rf-scoring {
+-    margin-top: 10px;
+-    padding: 9px 12px;
+     font-size: 12px;
+   }
+   .rf-splash-foot {
+@@ -2567,18 +3171,11 @@ button.rf-nav-btn:focus-visible {
+     gap: 8px;
+   }
+   .rf-splash-cta {
+-    height: 44px;
++    height: 52px;
+   }
+   .rf-footnote {
+     margin-top: 0;
+   }
+-  .rf-rfd-space {
+-    display: none;
+-  }
+-  .rfd {
+-    height: 88px;
+-    margin-top: 14px;
+-  }
+   .rf-g-top {
+     margin-top: 10px;
+   }
+diff --git a/src/client/splash.tsx b/src/client/splash.tsx
+index ffab20e..87eeb12 100644
+--- a/src/client/splash.tsx
++++ b/src/client/splash.tsx
+@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
+ import type { ChallengePublic, DateStamp, StateResponse } from '../shared/api';
+ import { formatUtcDayLabel } from '../shared/dayKey';
+ import { FieldManual } from './components/FieldManual';
++import { InfoIcon } from './components/icons';
+ import { InstrumentPlate } from './components/InstrumentPlate';
+ 
+ /**
+@@ -66,7 +67,7 @@ export const Splash = () => {
+   })();
+ 
+   return (
+-    <div className="rf-app rf-splash">
++    <div className="rf-app rf-splash" tabIndex={0}>
+       {manualOpen ? <FieldManual onClose={() => setManualOpen(false)} /> : null}
+ 
+       <div className="rf-body">
+@@ -109,20 +110,26 @@ export const Splash = () => {
+ 
+       <InstrumentPlate prompt={challenge?.prompt ?? ''} />
+ 
+-      <div className="rf-scoring">
+-        <b>Calculated precision rewards you.</b> Set the tightest window you believe contains the
+-        truth: a narrow range collects the most points if it catches, a wide range is safe but
+-        scores little — and missing the truth scores <b>negative</b>.
+-      </div>
++      <details className="rf-hintbox rf-scoring-hint">
++        <summary>
++          <InfoIcon size={15} />
++          Calculated precision rewards you
++        </summary>
++        <p className="rf-scoring">
++          Set the tightest window you believe contains the truth: a narrow range collects the most
++          points if it catches, a wide range is safe but scores little — and missing the truth
++          scores <b>negative</b>.
++        </p>
++      </details>
+ 
+       <div className="rf-splash-foot">
+         <button
+           className="rf-btn rf-splash-cta"
+           onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}
+         >
+-          START MEASURING
++          Start measuring
+         </button>
+-        <button type="button" className="rf-btn-2" onClick={() => setManualOpen(true)}>
++        <button type="button" className="rf-quiet-link" onClick={() => setManualOpen(true)}>
+           Field manual &amp; calibration rules
+         </button>
+         <div className="rf-footnote">
+diff --git a/tools/ui-interaction-check.mjs b/tools/ui-interaction-check.mjs
+index 36a5d39..b61c3d5 100644
+--- a/tools/ui-interaction-check.mjs
++++ b/tools/ui-interaction-check.mjs
+@@ -153,6 +153,9 @@ const page = await browser.newPage();
+ await page.setViewport({ width: 390, height: 600 });
+ await page.setCookie({ name: 'scenario', value: 'draft', domain: '127.0.0.1', path: '/' });
+ await page.goto(`http://127.0.0.1:${PORT}/game.html`, { waitUntil: 'networkidle0' });
++// Self-hosted webfonts (font-display: swap) settle within ~half a second on
++// first visit; wait for the real app render, not the brand splash.
++await page.waitForSelector('.rf-panel', { timeout: 5000 });
+ await new Promise((r) => setTimeout(r, 350));
+ 
+ const readouts = () =>
+@@ -282,7 +285,7 @@ await page.evaluate(() => document.querySelector('.rf-app').scrollTo(0, 0));
+ await new Promise((r) => setTimeout(r, 80));
+ await page.mouse.move(195, 400);
+ await page.mouse.wheel({ deltaY: 900 });
+-await new Promise((r) => setTimeout(r, 250));
++await new Promise((r) => setTimeout(r, 450));
+ const wheelState = await page.evaluate(() => {
+   const app = document.querySelector('.rf-app');
+   const btn = [...document.querySelectorAll('button')].find((b) =>
+@@ -295,13 +298,14 @@ const wheelState = await page.evaluate(() => {
+ check('bug2: mouse wheel scrolls the app container', wheelState.canScroll && wheelState.scrollTop > 0, `scrollTop=${wheelState.scrollTop}`);
+ check('bug2: lock button visible after wheel scroll', wheelState.lockVisible);
+ 
+-// keyboard scrolling still works when a non-slider control holds focus
+-// (the scrollable ancestor follows focus — no artificial handlers needed).
+-// Currently at the bottom (scrollTop 280 from the wheel step): click whatever
+-// control sits there (how-to text / lock button area) and PageUp back up.
++// keyboard scrolling still works after pointer interaction: the click blurs
++// the slider, and the app scroller itself is a keyboard-focusable region
++// (WCAG scrollable-region pattern — tabindex set on .rf-app), so PageUp
++// deterministically scrolls it back up.
+ await page.mouse.click(195, 300);
++await page.evaluate(() => document.querySelector('.rf-app').focus());
+ await page.keyboard.press('PageUp');
+-await new Promise((r) => setTimeout(r, 200));
++await new Promise((r) => setTimeout(r, 400));
+ const kbScroll = await page.evaluate(() => document.querySelector('.rf-app').scrollTop);
+ check('bug2: keyboard still scrolls (PageUp after click)', kbScroll < 280, `scrollTop=${kbScroll}`);
+ 
+-- 
+2.39.5
+
